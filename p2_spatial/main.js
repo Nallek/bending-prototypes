@@ -1,339 +1,458 @@
-// Prototype 2 — "Full 3D Spatial Control": one 3D bending focus + Push / Pull / Condense / Disperse + stance.
-// No movesets: every technique (shield, whip, wave, ice wall, ice spikes, mist screen, spout) emerges from the verbs.
+// Prototype 2 (Expanded) — Spirit Oasis: Full 3D Spatial Bending
+// One 3D bending focus + Push / Pull / Depth / Condense / Disperse / Root / Lift across Water, Earth & Fire.
 import * as THREE from 'three';
 import { bootstrap } from '../core/game.js';
 import { Player, floatText } from '../core/actors.js';
 import { IsoCam } from '../core/cameras.js';
 import { Body } from '../core/physics.js';
 import { PAD } from '../core/input.js';
+import { buildOasisArena } from './arena.js';
+import { makeIceCrystalGeometry, FlowRibbon, createFireMaterial, createLiquidMaterial } from './shaders.js';
+import { upgradeDummiesVisuals, createEnemySystem } from './enemies.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const MIST = 0, LIQUID = 1, ICE = 2;
-const STATE_NAMES = ['MIST', 'LIQUID', 'ICE'];
-const STATE_CSS = ['#eef4ff', '#3aa8ff', '#a8e6ff'];
-const STATE_HEX = [0xeef4ff, 0x3aa8ff, 0xa8e6ff];
-const MAX_WATER = 250, REACH = 16, H_MIN = 0.25, H_MAX = 8, WR = 0.26;
+
+const WATER = 'water', EARTH = 'earth', FIRE = 'fire';
+const MAX_PARTICLES = 280, REACH = 17, H_MIN = 0.25, H_MAX = 8.5, PR = 0.26;
+
+const ELEM_META = {
+  water: {
+    label: 'WATER', robe: 0x256aa8, trim: 0x7fd8ff, ribbonA: 0x1e96e8, ribbonB: 0xe6fbff,
+    phases: ['MIST', 'LIQUID', 'ICE'],
+    phaseCss: ['#eef6ff', '#48b8ff', '#bff4ff'],
+    phaseHex: [0xeef6ff, 0x48b8ff, 0xbff4ff],
+  },
+  earth: {
+    label: 'EARTH', robe: 0x4d6b38, trim: 0xe2b872, ribbonA: 0xc29352, ribbonB: 0xfff0c8,
+    phases: ['SAND', 'ROCK', 'MONOLITH'],
+    phaseCss: ['#ecd59e', '#b59268', '#78e0b8'],
+    phaseHex: [0xecd59e, 0xb59268, 0x78e0b8],
+  },
+  fire: {
+    label: 'FIRE', robe: 0xa63222, trim: 0xffa64a, ribbonA: 0xff5a18, ribbonB: 0xfff2a8,
+    phases: ['EMBER', 'FLAME', 'BLUE PLASMA'],
+    phaseCss: ['#ffaa6e', '#ff6e24', '#86d8ff'],
+    phaseHex: [0xffaa6e, 0xff6e24, 0x86d8ff],
+  },
+};
 
 const CONCEPT = `
 <ul>
-  <li><b>No moveset.</b> You control one 3D <b>bending focus</b>: the mouse picks X/Y on the ground, the <b>scroll wheel sets its height</b> (watch the stem + shadow ring). The cursor is always free.</li>
-  <li><b>RMB = PULL</b> water inside the influence ring toward the focus (pools, barrels &amp; puddles pour out new water). <b>LMB = PUSH</b> it away along player→focus, plus your footwork and how fast you sweep the focus. Both ramp up while held — tap for a little, hold for a lot.</li>
-  <li><b>Q / E</b> condense / disperse whatever is under your influence: <b>Mist ↔ Liquid ↔ Ice</b>. Ice you aren't holding freezes in place. Water is conserved: drop it and it puddles — pull it back.</li>
-  <li><b>Ctrl</b> (or C) roots you: no walking, ×2 force, no knockback. <b>Space</b> jumps — standing on water it becomes a spout.</li>
+  <li><b>One 3D Spatial Focus, Three Elements:</b> your cursor moves on the ground plane while the <b>scroll wheel sets height</b> (0–8.5 m). Switch between <b>1 Water</b>, <b>2 Earth</b>, and <b>3 Fire</b> on the fly — all elements persist and physically react together.</li>
+  <li><b>RMB = PULL</b> matter toward your focus (draws water from the Lotus Fountain &amp; pools, rips earth from the ground anywhere, or ignites chi/brazier fire). <b>LMB = PUSH</b> along player→focus + footwork + cursor sweep.</li>
+  <li><b>Q / E = Condense / Disperse:</b> Water (<b>Mist ↔ Liquid ↔ Ice</b>) · Earth (<b>Sand ↔ Rock ↔ Monolith</b>) · Fire (<b>Ember ↔ Flame ↔ Blue Plasma</b>).</li>
+  <li><b>Cross-Element Physics &amp; Spirit Trial:</b> fire + water explodes into steam; fire superheats rock into glowing <b>Magma</b>; sweep your focus in circles to spin a <b>Vortex</b>. Strike the northern <b>Bronze Temple Gong</b> to start an escalating Spirit Trial!</li>
 </ul>
 <div class="techs">
-  <div class="techs-title">Techniques — none are buttons, all are verbs</div>
-  <div class="tn">Shield</div><div class="th">put the focus on your own chest and pull — the water orbits you and eats fireballs</div>
-  <div class="tn">Whip</div><div class="th">hold pull and sweep the mouse fast — the mass trails and lashes through targets</div>
-  <div class="tn">Wave</div><div class="th">scroll the focus low, gather water, step in (W) and push</div>
-  <div class="tn">Ice wall</div><div class="th">pull water low, let go, press Q — it freezes where it lies (pull more on top, Q again). Or freeze a wave mid-flight.</div>
-  <div class="tn">Ice spikes</div><div class="th">hold pull, Q twice to ice, then push — heavy shards that stick where they land</div>
-  <div class="tn">Mist screen</div><div class="th">E to mist, push gently — the fire spirit can't aim through it; mist rains back down later</div>
-  <div class="tn">Water cannon</div><div class="th">hold pull AND push at a pool — it feeds a continuous jet</div>
-  <div class="tn">Spout</div><div class="th">pull water under your own feet, then hold Space to ride it up</div>
+  <div class="techs-title">Emergent Techniques — zero canned buttons</div>
+  <div class="tn">Shield &amp; Whip</div><div class="th">pull near your chest for an orbiting barrier; whip the cursor fast to lash fluid ribbons</div>
+  <div class="tn">Ice &amp; Monoliths</div><div class="th">release Water or Earth, press <b>Q</b> to freeze climbable crystal walls or stone pillars; push while held for spikes</div>
+  <div class="tn">Magma Barrage</div><div class="th">rip Earth rocks, switch to Fire (<b>3</b>) and wash flames through them — they glow molten and burn targets</div>
+  <div class="tn">Blue Plasma</div><div class="th">gather Fire, press <b>Q</b> to condense into hyper-velocity white-blue plasma lances</div>
+  <div class="tn">Spout / Launch</div><div class="th">gather Water, Earth, or Fire under your feet and hold <b>Space / A</b> to ride a spout, pillar launch, or fire hover</div>
+  <div class="tn">Cinematic View</div><div class="th">press <b>V</b> (or D-pad ↓) to glide between Tactical Iso and Cinematic 3/4 view</div>
 </div>`;
 
 const G = bootstrap({
-  title: 'P2 · Spatial Water',
-  tagline: 'Push · Pull · Depth · Phase — every technique emerges from a free 3D focus point',
+  title: 'P2 · Spirit Oasis',
+  tagline: 'Full 3D Spatial Bending — Water, Earth & Fire in an interactive sanctuary',
   concept: CONCEPT,
-  pointerLock: false, crosshair: false, arenaRadius: 40,
+  pointerLock: false, crosshair: false, arenaRadius: 40, props: false,
   dummies: {
-    hp: 150,
-    positions: [V(0, 0, -10), V(-8, 0, -15), V(8, 0, -20), V(-18, 0, 0), V(18, 0, -4)],
+    hp: 160,
+    positions: [V(0, 0, -11), V(-9, 0, -15), V(9, 0, -16), V(-17, 0, -5), V(17, 0, -5)],
   },
   kbm: [
-    ['Mouse', 'aim the bending focus'],
-    ['Wheel', 'focus height (0 – 8 m)'],
-    ['RMB', 'PULL — gather / carry / draw from sources'],
-    ['LMB', 'PUSH — tap = small, hold = stream'],
-    ['Q', 'CONDENSE  mist → liquid → ice'],
-    ['E', 'DISPERSE  ice → liquid → mist'],
+    ['Mouse · Wheel', '3D bending focus & height'],
+    ['RMB / LMB', 'PULL (gather) / PUSH (expel)'],
+    ['Q / E', 'CONDENSE / DISPERSE phase'],
+    ['1 / 2 / 3', 'Water / Earth / Fire'],
     ['WASD', 'footwork (adds to push)'],
-    ['Space', 'jump / ride a water spout'],
-    ['Ctrl / C', 'hold ROOT: ×2 force, no knockback'],
+    ['Space', 'jump · spout · launch · hover'],
+    ['Ctrl / C', 'hold ROOT (×2 force, anchor)'],
+    ['V', 'toggle Iso / Cinematic camera'],
   ],
   pad: [
     ['LS', 'move (adds to push)'],
-    ['RS', 'fly the focus · R3 = snap in front'],
-    ['RB / LB', 'raise / lower focus (or D-pad ↑↓)'],
-    ['LT', 'PULL — analog pressure'],
-    ['RT', 'PUSH — analog pressure'],
-    ['X', 'CONDENSE  mist → liquid → ice'],
-    ['Y', 'DISPERSE  ice → liquid → mist'],
-    ['A', 'jump / ride a water spout'],
-    ['B', 'hold ROOT: ×2 force, no knockback'],
+    ['RS · R3', 'fly focus · snap in front'],
+    ['RB / LB', 'raise / lower focus height'],
+    ['LT / RT', 'analog PULL / PUSH'],
+    ['X / Y', 'CONDENSE / DISPERSE phase'],
+    ['D-pad ← ↑ →', 'Water / Earth / Fire'],
+    ['A / B', 'lift-jump / hold ROOT'],
+    ['D-pad ↓', 'toggle Iso / Cinematic camera'],
   ],
 });
 window.__G = G;
 const { scene, world, input: I, fx, dust, rings, sfx, hud, dummies, engine } = G;
 
-/* ------------------------------------------------------------------ actors */
-const player = new Player(engine, world, { color: 0x2f6fb5, pos: V(0, 0.45, 8) });
-const cam = new IsoCam(G.camera, { angle: 0.93, distance: 27, fov: 45 });
+/* ------------------------------------------------------------------ arena & actors */
+const arena = buildOasisArena(G);
+upgradeDummiesVisuals(dummies);
+dummies.list[2].mover = { origin: V(9, 0, -16), axis: V(1, 0, 0), amp: 5.5, speed: 0.85 };
+dummies.list[4].mover = { origin: V(17, 0, -5), axis: V(0, 0, 1), amp: 5.5, speed: 0.72 };
+
+const player = new Player(engine, world, { color: ELEM_META.water.robe, pos: V(0, 0.45, 9.5), speed: 7.4 });
+const cam = new IsoCam(G.camera, { angle: 0.92, distance: 26, fov: 44 });
 cam.focus.copy(player.feet);
 const legs = player.group.children[1];
 
-dummies.list[2].mover = { origin: V(8, 0, -20), axis: V(1, 0, 0), amp: 6, speed: 0.9 };
-dummies.list[4].mover = { origin: V(18, 0, -4), axis: V(0, 0, 1), amp: 6, speed: 0.7 };
-for (const d of dummies.list) { d._dmg = 0; d._imp = V(); d._t = 0; }
+// Dress up the bender character: flowing mantle, wrist chi rings, and shoulder trim
+const trimMat = new THREE.MeshStandardMaterial({ color: ELEM_META.water.trim, roughness: 0.35, metalness: 0.25, emissive: 0x0e3858, emissiveIntensity: 0.35 });
+const collar = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.065, 8, 20), trimMat);
+collar.rotation.x = Math.PI / 2; collar.position.y = 1.46;
+const capeMat = new THREE.MeshStandardMaterial({ color: 0x184878, roughness: 0.72, side: THREE.DoubleSide });
+const cape = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.95, 2, 4), capeMat);
+cape.position.set(0, 0.98, 0.34);
+const wristGeo = new THREE.TorusGeometry(0.095, 0.025, 8, 18);
+const wristMat = new THREE.MeshBasicMaterial({ color: 0x7fd8ff });
+const wristL = new THREE.Mesh(wristGeo, wristMat); wristL.rotation.x = Math.PI / 2; wristL.position.y = -0.58;
+const wristR = wristL.clone();
+player.arms.L.pivot.add(wristL);
+player.arms.R.pivot.add(wristR);
+player.group.add(collar, cape);
 
 /* ------------------------------------------------------------------ temps */
 const _a = V(), _b = V(), _c = V(), _chest = V(), _D = V(), _pv = V(), _perp = V(), _wish = V(), _ev = V(), _ep = V();
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = V(), _col = new THREE.Color();
 const UP = V(0, 1, 0);
-const COL_DEEP = new THREE.Color(0x1d6fc0), COL_FOAM = new THREE.Color(0xe4f6ff), COL_HELD = new THREE.Color(0x3fc2ff);
-const COL_ICE = new THREE.Color(0xd8f6ff), COL_ICE_FLY = new THREE.Color(0xf4fdff), COL_ICE_MELT = new THREE.Color(0x8fd0f0);
 
-/* ------------------------------------------------------------------ water bodies */
-const SP = [
-  { mass: 0.3, drag: 2.2, rest: 0.1, fric: 0.05, g: 0.03, coll: false }, // mist
-  { mass: 1.0, drag: 0.35, rest: 0.05, fric: 0.04, g: 1, coll: true },   // liquid
-  { mass: 3.0, drag: 0.05, rest: 0.2, fric: 0.3, g: 1, coll: true },     // ice
-];
-const waters = [];
-function setState(b, st) {
-  const ud = b.userData, p = SP[st];
+// Color palettes
+const COL_W_DEEP = new THREE.Color(0x1668bc), COL_W_HELD = new THREE.Color(0x3ec8ff), COL_W_FOAM = new THREE.Color(0xe8f9ff);
+const COL_ICE = new THREE.Color(0xcff6ff), COL_ICE_FLY = new THREE.Color(0xf6feff), COL_ICE_MELT = new THREE.Color(0x7ac4ec);
+const COL_ROCK = new THREE.Color(0x88765f), COL_ROCK_HELD = new THREE.Color(0xa68f70), COL_MAGMA = new THREE.Color(0xff5a18);
+const COL_MONO = new THREE.Color(0x63766e), COL_MONO_RUNE = new THREE.Color(0x78e4bc);
+const COL_SAND = new THREE.Color(0xdcb97a);
+const COL_FLAME = new THREE.Color(0xff6b1c), COL_FLAME_HOT = new THREE.Color(0xffe068), COL_PLASMA = new THREE.Color(0x70d8ff), COL_PLASMA_CORE = new THREE.Color(0xeefaff);
+
+/* ------------------------------------------------------------------ elemental particles */
+const PHYS = {
+  water: [
+    { mass: 0.3, drag: 2.2, rest: 0.1, fric: 0.05, g: 0.03, coll: false },
+    { mass: 1.0, drag: 0.32, rest: 0.05, fric: 0.04, g: 1.0, coll: true },
+    { mass: 3.0, drag: 0.05, rest: 0.2, fric: 0.3, g: 1.0, coll: true },
+  ],
+  earth: [
+    { mass: 0.45, drag: 1.8, rest: 0.08, fric: 0.12, g: 0.12, coll: false },
+    { mass: 2.4, drag: 0.08, rest: 0.22, fric: 0.45, g: 1.05, coll: true },
+    { mass: 4.5, drag: 0.03, rest: 0.12, fric: 0.65, g: 1.15, coll: true },
+  ],
+  fire: [
+    { mass: 0.25, drag: 1.6, rest: 0.05, fric: 0.05, g: -0.06, coll: false },
+    { mass: 0.55, drag: 0.5, rest: 0.1, fric: 0.05, g: -0.08, coll: false },
+    { mass: 1.1, drag: 0.06, rest: 0.15, fric: 0.05, g: 0.0, coll: false },
+  ],
+};
+
+const particles = [];
+function setPhase(b, st) {
+  const ud = b.userData;
+  const p = PHYS[ud.el][st];
   ud.st = st; b.mass = p.mass; b.drag = p.drag; b.restitution = p.rest; b.friction = p.fric;
   b.gravityScale = p.g; b.collideBodies = p.coll; ud.idle = 0; ud.rest = 0; ud.stick = false;
 }
-function freeze(b) {
+function freezeBody(b) {
   const ud = b.userData;
   ud.frozen = true; ud.frozenT = 0; ud.ctrl = 0; ud.held = false; b.kinematic = true; b.vel.set(0, 0, 0);
 }
-function unfreeze(b) { b.userData.frozen = false; b.kinematic = false; }
-function spawnWater(pos, vel, st = LIQUID) {
-  if (waters.length >= MAX_WATER) return null;
-  // random point in unit ball for blob offset
+function unfreezeBody(b) { b.userData.frozen = false; b.kinematic = false; }
+
+function spawnElem(el, pos, vel, st = 1) {
+  if (particles.length >= MAX_PARTICLES) {
+    let victim = -1;
+    for (let i = 0; i < particles.length; i++) {
+      const u = particles[i].userData;
+      if (!u.held && !u.frozen && (u.el === FIRE || u.st === 0)) { victim = i; break; }
+    }
+    if (victim < 0) {
+      for (let i = 0; i < particles.length; i++) {
+        if (!particles[i].userData.held && !particles[i].userData.frozen) { victim = i; break; }
+      }
+    }
+    if (victim >= 0) { particles[victim].alive = false; particles.splice(victim, 1); }
+    else return null;
+  }
   let ox, oy, oz;
   do { ox = Math.random() * 2 - 1; oy = Math.random() * 2 - 1; oz = Math.random() * 2 - 1; } while (ox * ox + oy * oy + oz * oz > 1);
   const b = new Body({
-    pos, vel, radius: WR, mass: 1,
+    pos, vel, radius: PR, mass: 1,
+    life: el === FIRE ? (5.5 + Math.random() * 2.5) : Infinity,
     userData: {
-      water: true, st, frozen: false, ctrl: 0, held: false, thrown: 0, idle: 0, frozenT: 0, rest: 0, stick: false,
-      seed: Math.random(), ox, oy, oz, hitCd: 0, spout: false,
+      el, st, frozen: false, ctrl: 0, held: false, thrown: 0, idle: 0, frozenT: 0, rest: 0, stick: false,
+      seed: Math.random(), ox, oy, oz, hitCd: 0, lift: false, magma: 0,
       rq: new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.random() * 6, Math.random() * 6, Math.random() * 6)),
     },
   });
-  setState(b, st);
-  world.add(b); waters.push(b);
+  setPhase(b, st);
+  world.add(b);
+  particles.push(b);
   return b;
 }
 
-/* ------------------------------------------------------------------ sources */
-const sources = [];
-const stoneMat = new THREE.MeshStandardMaterial({ color: 0x8b8274, roughness: 0.9 });
-const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5230, roughness: 0.85 });
-const bandMat = new THREE.MeshStandardMaterial({ color: 0x3a3836, roughness: 0.45, metalness: 0.6 });
-const srcWaterMat = () => new THREE.MeshStandardMaterial({ color: 0x2c86cf, roughness: 0.06, metalness: 0.15, transparent: true, opacity: 0.88, emissive: 0x0a2c48 });
-function addPool(x, z, r) {
-  const g = new THREE.Group(); g.position.set(x, 0, z);
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(r, 0.24, 8, 48), stoneMat);
-  rim.rotation.x = Math.PI / 2; rim.position.y = 0.08; rim.castShadow = true; rim.receiveShadow = true;
-  const bed = new THREE.Mesh(new THREE.CircleGeometry(r, 48), new THREE.MeshStandardMaterial({ color: 0x34444c, roughness: 1, polygonOffset: true, polygonOffsetFactor: -1 }));
-  bed.rotation.x = -Math.PI / 2; bed.position.y = 0.012; bed.receiveShadow = true;
-  const water = new THREE.Mesh(new THREE.CircleGeometry(r - 0.06, 48), srcWaterMat());
-  water.rotation.x = -Math.PI / 2; water.position.y = 0.1; water.receiveShadow = true;
-  g.add(rim, bed, water); scene.add(g);
-  sources.push({ kind: 'pool', pos: V(x, 0, z), r, top: 0.1, cap: 220, amount: 220, regen: 4, acc: 0, water, lo: 0.025, hi: 0.11 });
+// Start with shimmering loose water near the lotus fountain so player can immediately bend
+for (let i = 0; i < 24; i++) {
+  const a = Math.random() * Math.PI * 2;
+  spawnElem(WATER, V(Math.cos(a) * 1.4 + 2.4, 0.35 + Math.random() * 0.5, 4.8 + Math.sin(a) * 1.4), V(), 1);
 }
-function addBarrel(x, z) {
-  const g = new THREE.Group(); g.position.set(x, 0, z);
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.46, 1.1, 18, 1, true), woodMat);
-  body.position.y = 0.55; body.castShadow = true; body.receiveShadow = true;
-  const inner = new THREE.Mesh(new THREE.CylinderGeometry(0.47, 0.44, 1.08, 18, 1, true), new THREE.MeshStandardMaterial({ color: 0x3a2614, side: THREE.BackSide }));
-  inner.position.y = 0.55;
-  const bottom = new THREE.Mesh(new THREE.CircleGeometry(0.45, 18), woodMat); bottom.rotation.x = -Math.PI / 2; bottom.position.y = 0.05;
-  const b1 = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.03, 6, 24), bandMat); b1.rotation.x = Math.PI / 2; b1.position.y = 0.25;
-  const b2 = b1.clone(); b2.position.y = 0.88;
-  const water = new THREE.Mesh(new THREE.CircleGeometry(0.45, 18), srcWaterMat()); water.rotation.x = -Math.PI / 2; water.position.y = 1.0;
-  g.add(body, inner, bottom, b1, b2, water); scene.add(g);
-  engine.boxes.push({ min: V(x - 0.47, 0, z - 0.47), max: V(x + 0.47, 1.1, z + 0.47) });
-  sources.push({ kind: 'barrel', pos: V(x, 0, z), r: 0.45, top: 1.15, cap: 30, amount: 30, regen: 0.6, acc: 0, water, lo: 0.2, hi: 1.0 });
-}
-function addPuddle(x, z, r) {
-  const water = new THREE.Mesh(new THREE.CircleGeometry(r, 28), new THREE.MeshStandardMaterial({ color: 0x2f6f9c, roughness: 0.05, metalness: 0.2, transparent: true, opacity: 0.8, polygonOffset: true, polygonOffsetFactor: -2 }));
-  water.rotation.x = -Math.PI / 2; water.position.set(x, 0.02, z); water.receiveShadow = true; scene.add(water);
-  sources.push({ kind: 'puddle', pos: V(x, 0, z), r, top: 0.05, cap: 14, amount: 14, regen: 0.25, acc: 0, water });
-}
-addPool(-6, 3.5, 2.4);
-addPool(9, 12, 2.7);
-addPool(-14, -12, 2.8);
-addBarrel(5, 3.5);
-addBarrel(-11, 7);
-addBarrel(-3, -19);
-addPuddle(3.5, -4.5, 1.2);
-addPuddle(-8.5, -2, 1.0);
-addPuddle(13, -15, 1.1);
 
-// some spilled water to start with, right in front of the player
-for (let i = 0; i < 22; i++) spawnWater(V(2.6 + (Math.random() - 0.5) * 1.6, 0.3 + Math.random() * 0.6, 4.6 + (Math.random() - 0.5) * 1.6), V());
+/* ------------------------------------------------------------------ instanced visuals */
+const liqMat = createLiquidMaterial(arena.env.sunDir);
+const liqMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 16, 12), liqMat, MAX_PARTICLES + 4);
 
-/* ------------------------------------------------------------------ water rendering */
-const liqMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.07, metalness: 0.05, clearcoat: 1, clearcoatRoughness: 0.05, emissive: 0x05213a, transparent: true, opacity: 0.9 });
-const liqMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 14, 10), liqMat, MAX_WATER + 4);
-const iceMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.12, metalness: 0.08, flatShading: true, emissive: 0x2a7090, emissiveIntensity: 0.35, transparent: true, opacity: 0.93 });
-const iceMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), iceMat, MAX_WATER + 4);
-const mistMat = new THREE.MeshBasicMaterial({ color: 0xf2f7ff, transparent: true, opacity: 0.12, depthWrite: false });
-const mistMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), mistMat, MAX_WATER + 4);
-for (const im of [liqMesh, iceMesh, mistMesh]) {
+const iceMat = new THREE.MeshPhysicalMaterial({
+  color: 0xffffff, roughness: 0.08, metalness: 0.1, clearcoat: 1, flatShading: true,
+  emissive: 0x2a84ac, emissiveIntensity: 0.45, transparent: true, opacity: 0.94, envMapIntensity: 1.5,
+});
+const iceMesh = new THREE.InstancedMesh(makeIceCrystalGeometry(), iceMat, MAX_PARTICLES + 4);
+
+const mistMat = new THREE.MeshBasicMaterial({ color: 0xf0f8ff, transparent: true, opacity: 0.15, depthWrite: false });
+const mistMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), mistMat, MAX_PARTICLES + 4);
+
+const rockMat = new THREE.MeshStandardMaterial({
+  color: 0xffffff, roughness: 0.78, metalness: 0.08, flatShading: true, envMapIntensity: 0.8,
+});
+const rockMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), rockMat, MAX_PARTICLES + 4);
+
+const monoMat = new THREE.MeshStandardMaterial({
+  color: 0xffffff, roughness: 0.55, metalness: 0.16, flatShading: true, emissive: 0x16382c, emissiveIntensity: 0.35,
+});
+const monoMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.82, 1.0, 2.2, 6), monoMat, MAX_PARTICLES + 4);
+
+const sandMat = new THREE.MeshBasicMaterial({ color: 0xe6c486, transparent: true, opacity: 0.24, depthWrite: false });
+const sandMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), sandMat, MAX_PARTICLES + 4);
+
+const fireMat = createFireMaterial();
+const fireMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 14, 10), fireMat, MAX_PARTICLES + 4);
+
+for (const im of [liqMesh, iceMesh, mistMesh, rockMesh, monoMesh, sandMesh, fireMesh]) {
   im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  im.frustumCulled = false; im.count = 0;
+  im.frustumCulled = false;
+  im.count = 0;
   scene.add(im);
 }
-for (let i = 0; i < MAX_WATER + 4; i++) { liqMesh.setColorAt(i, COL_DEEP); iceMesh.setColorAt(i, COL_ICE); }
+for (let i = 0; i < MAX_PARTICLES + 4; i++) {
+  liqMesh.setColorAt(i, COL_W_DEEP);
+  iceMesh.setColorAt(i, COL_ICE);
+  rockMesh.setColorAt(i, COL_ROCK);
+  monoMesh.setColorAt(i, COL_MONO);
+  fireMesh.setColorAt(i, COL_FLAME);
+}
 liqMesh.castShadow = true; iceMesh.castShadow = true; iceMesh.receiveShadow = true;
-mistMesh.renderOrder = 8;
+rockMesh.castShadow = true; rockMesh.receiveShadow = true;
+monoMesh.castShadow = true; monoMesh.receiveShadow = true;
+mistMesh.renderOrder = 8; sandMesh.renderOrder = 8; fireMesh.renderOrder = 10;
 
-/* ------------------------------------------------------------------ focus visuals */
-const addMat = (color, opacity = 1, depthTest = true) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, depthTest, blending: THREE.AdditiveBlending });
+// Dynamic curved chi tethers (left + right hand -> focus) + sweeping elemental whip ribbon
+const tetherL = new FlowRibbon(scene, 18, { colorA: 0x3ac0ff, colorB: 0xe8fbff, width: 0.14, additive: true });
+const tetherR = new FlowRibbon(scene, 18, { colorA: 0x3ac0ff, colorB: 0xe8fbff, width: 0.14, additive: true });
+const whipRibbon = new FlowRibbon(scene, 24, { colorA: 0x26a6f0, colorB: 0xe8fbff, width: 0.58, additive: false });
+
+/* ------------------------------------------------------------------ astrolabe focus reticle */
+const addMat = (color, opacity = 1, depthTest = true) =>
+  new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, depthTest, blending: THREE.AdditiveBlending });
 const reticle = new THREE.Group(); scene.add(reticle);
 const retCoreMat = addMat(0x9fe6ff, 1, false);
-const retCore = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), retCoreMat); retCore.renderOrder = 30;
-const retGlow = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 10), addMat(0x4fc8ff, 0.25, false)); retGlow.renderOrder = 29;
+const retCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.15, 1), retCoreMat); retCore.renderOrder = 30;
+const retGlowMat = addMat(0x4fc8ff, 0.28, false);
+const retGlow = new THREE.Mesh(new THREE.SphereGeometry(0.34, 12, 10), retGlowMat); retGlow.renderOrder = 29;
 const retPivot = new THREE.Group();
-const retRingMat = addMat(0x9fe6ff, 0.9, false);
-const retRing = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.42, 40, 1, 0, Math.PI * 1.6), retRingMat); retRing.renderOrder = 30;
-const retRing2 = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.54, 40, 1, 0, Math.PI * 0.6), retRingMat); retRing2.renderOrder = 30;
-retPivot.add(retRing, retRing2);
+const retRingMat = addMat(0x9fe6ff, 0.92, false);
+const retRing = new THREE.Mesh(new THREE.RingGeometry(0.36, 0.44, 48, 1, 0, Math.PI * 1.55), retRingMat); retRing.renderOrder = 30;
+const retRing2 = new THREE.Mesh(new THREE.RingGeometry(0.52, 0.57, 48, 1, 0, Math.PI * 0.72), retRingMat); retRing2.renderOrder = 30;
+const retRing3 = new THREE.Mesh(new THREE.RingGeometry(0.52, 0.57, 48, 1, Math.PI, Math.PI * 0.72), retRingMat); retRing3.renderOrder = 30;
+retPivot.add(retRing, retRing2, retRing3);
 reticle.add(retCore, retGlow, retPivot);
-// stem down to the ground + shadow ring (height cue)
-const stemGeo = new THREE.CylinderGeometry(0.025, 0.025, 1, 6); stemGeo.translate(0, 0.5, 0);
-const stemMat = new THREE.MeshBasicMaterial({ color: 0xcff2ff, transparent: true, opacity: 0.55, depthWrite: false });
+
+// Luminous height beam + concentric ground footprint
+const stemGeo = new THREE.CylinderGeometry(0.022, 0.036, 1, 8); stemGeo.translate(0, 0.5, 0);
+const stemMat = new THREE.MeshBasicMaterial({ color: 0xcff2ff, transparent: true, opacity: 0.58, depthWrite: false, blending: THREE.AdditiveBlending });
 const stem = new THREE.Mesh(stemGeo, stemMat); scene.add(stem);
-const shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(0.34, 24), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.38, depthWrite: false }));
+const shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(0.36, 24), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.36, depthWrite: false }));
 shadowDisc.rotation.x = -Math.PI / 2; scene.add(shadowDisc);
-const shadowRingMat = new THREE.MeshBasicMaterial({ color: 0xbfeeff, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide });
-const shadowRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.5, 32), shadowRingMat); shadowRing.rotation.x = -Math.PI / 2; scene.add(shadowRing);
-// influence rings: one at focus height, one footprint on the ground
-const infRingMat = new THREE.MeshBasicMaterial({ color: 0x7fd8ff, transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide });
-const infRing = new THREE.Mesh(new THREE.RingGeometry(0.97, 1, 72), infRingMat); infRing.rotation.x = -Math.PI / 2; infRing.renderOrder = 12; scene.add(infRing);
-const infGroundMat = new THREE.MeshBasicMaterial({ color: 0x7fd8ff, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide });
-const infGround = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 72), infGroundMat); infGround.rotation.x = -Math.PI / 2; scene.add(infGround);
-// tether hands -> focus, and strain line focus -> cursor
-const mkLine = (color, opacity) => {
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
-  const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false })); l.frustumCulled = false; scene.add(l); return l;
-};
-const tether = mkLine(0x9fe6ff, 0.35);
-const strainLine = mkLine(0xff5a4a, 0.7);
-function setLine(l, a, b) { const p = l.geometry.attributes.position.array; p[0] = a.x; p[1] = a.y; p[2] = a.z; p[3] = b.x; p[4] = b.y; p[5] = b.z; l.geometry.attributes.position.needsUpdate = true; }
-// root ring
-const rootRingMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide });
-const rootRing = new THREE.Mesh(new THREE.RingGeometry(0.75, 0.95, 40), rootRingMat); rootRing.rotation.x = -Math.PI / 2; scene.add(rootRing);
+const shadowRingMat = new THREE.MeshBasicMaterial({ color: 0xbfeeff, transparent: true, opacity: 0.88, depthWrite: false, side: THREE.DoubleSide });
+const shadowRing = new THREE.Mesh(new THREE.RingGeometry(0.44, 0.52, 36), shadowRingMat); shadowRing.rotation.x = -Math.PI / 2; scene.add(shadowRing);
 
-/* ------------------------------------------------------------------ fire spirit + fireballs */
-const spirit = { pos: V(-10, 2.4, -26), vel: V(), hp: 150, maxHp: 150, fireT: 3.5, dead: 0, flash: 0, blind: false, lastSeen: V() };
-const spiritG = new THREE.Group(); scene.add(spiritG);
-const spCoreMat = new THREE.MeshBasicMaterial({ color: 0xffd27a });
-const spCore = new THREE.Mesh(new THREE.SphereGeometry(0.5, 16, 12), spCoreMat);
-const spShell = new THREE.Mesh(new THREE.SphereGeometry(0.85, 16, 12), addMat(0xff5a1f, 0.35));
-const spEyes = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.08), new THREE.MeshBasicMaterial({ color: 0x401000 }));
-spEyes.position.set(0, 0.1, 0.42);
-const spLight = new THREE.PointLight(0xff7a2a, 18, 14, 1.4);
-spiritG.add(spCore, spShell, spEyes, spLight);
-const spBarBg = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.12), new THREE.MeshBasicMaterial({ color: 0x220000, transparent: true, opacity: 0.6, depthTest: false }));
-const spBar = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.12), new THREE.MeshBasicMaterial({ color: 0xff7a2a, depthTest: false }));
-spBarBg.renderOrder = 20; spBar.renderOrder = 21;
-const spBarG = new THREE.Group(); spBarG.add(spBarBg, spBar); spBarG.position.y = 1.35; spiritG.add(spBarG);
-const fbGeo = new THREE.SphereGeometry(0.35, 12, 10);
-const fbMat = new THREE.MeshBasicMaterial({ color: 0xffa040 });
-const fireballs = [];
-world.onRemove((b) => { if (b.mesh) scene.remove(b.mesh); });
+const infRingMat = new THREE.MeshBasicMaterial({ color: 0x7fd8ff, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
+const infRing = new THREE.Mesh(new THREE.RingGeometry(0.96, 1, 72), infRingMat); infRing.rotation.x = -Math.PI / 2; infRing.renderOrder = 12; scene.add(infRing);
+const infGroundMat = new THREE.MeshBasicMaterial({ color: 0x7fd8ff, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide });
+const infGround = new THREE.Mesh(new THREE.RingGeometry(0.92, 1, 72), infGroundMat); infGround.rotation.x = -Math.PI / 2; scene.add(infGround);
 
-/* ------------------------------------------------------------------ HUD */
-const mWater = hud.meter('Water held', '#3aa8ff');
-const mPull = hud.meter('Pull', '#5fd8ff');
-const mPush = hud.meter('Push', '#ffb84a');
-const mState = hud.meter('State', '#3aa8ff');
-const mHp = hud.meter('HP', '#ff6a5a');
-const hudRoot = document.getElementById('hud');
-const pills = document.createElement('div');
-pills.className = 'phase-pills';
-pills.innerHTML = '<span class="p-mist">MIST</span><span class="arrow">↔</span><span class="p-liquid">LIQUID</span><span class="arrow">↔</span><span class="p-ice">ICE</span>';
-hudRoot.appendChild(pills);
-const pillEls = [pills.querySelector('.p-mist'), pills.querySelector('.p-liquid'), pills.querySelector('.p-ice')];
-const phaseHint = document.createElement('div'); phaseHint.className = 'phase-hint'; hudRoot.appendChild(phaseHint);
-function updatePhaseHint() { phaseHint.textContent = I.activeDevice === 'pad' ? 'X condense · Y disperse' : 'Q condense · E disperse'; }
-updatePhaseHint(); I.onDeviceChange(updatePhaseHint);
+const strainGeo = new THREE.BufferGeometry(); strainGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+const strainLine = new THREE.Line(strainGeo, new THREE.LineBasicMaterial({ color: 0xff5a4a, transparent: true, opacity: 0.78, depthWrite: false }));
+strainLine.frustumCulled = false; scene.add(strainLine);
 
-const techCd = {};
-function tech(name, color = '#9fe6ff') {
-  const now = performance.now();
-  if (techCd[name] && now - techCd[name] < 5000) return;
-  techCd[name] = now; hud.toast(name, color);
-}
+const rootRingMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
+const rootRing = new THREE.Mesh(new THREE.RingGeometry(0.85, 1.15, 48), rootRingMat); rootRing.rotation.x = -Math.PI / 2; scene.add(rootRing);
 
-// Ctrl is ROOT: protect against Ctrl+W / Ctrl+S / Ctrl+D etc. while playing
-window.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && hud.started && !hud.paused && /^(Key[A-Z]|Space|Digit\d)$/.test(e.code)) e.preventDefault();
-}, { capture: true });
-window.addEventListener('beforeunload', (e) => {
-  if (hud.started && !hud.paused && (I.key('ControlLeft') || I.key('ControlRight'))) { e.preventDefault(); e.returnValue = ''; }
-});
+// Dynamic bending light that follows held fire/plasma or glows softly on water/earth
+const bendLight = new THREE.PointLight(0x56c4ff, 0, 14, 1.6);
+scene.add(bendLight);
 
-/* ------------------------------------------------------------------ audio */
-const waterLoop = sfx.loop('water');
-const humLoop = sfx.loop('hum');
-
-/* ------------------------------------------------------------------ fx helpers */
-function splash(p, n, speed, color = 0xcfeeff, size = 0.35) {
+/* ------------------------------------------------------------------ fx helpers & enemies */
+function splash(p, n, speed, color = 0xcfeeff, size = 0.36) {
   for (let k = 0; k < n; k++) {
     _ev.set((Math.random() - 0.5) * speed, Math.random() * speed * 0.9 + 1, (Math.random() - 0.5) * speed);
     dust.emit({ pos: p, vel: _ev, color, size: size * (0.6 + Math.random() * 0.8), life: 0.5 + Math.random() * 0.4, drag: 1.2, gravity: -14, alpha: 0.85 });
   }
 }
-function steam(p, n, size = 1.6) {
+function steam(p, n, size = 1.8) {
   for (let k = 0; k < n; k++) {
-    _ev.set((Math.random() - 0.5) * 2, 1.5 + Math.random() * 2, (Math.random() - 0.5) * 2);
-    dust.emit({ pos: p, vel: _ev, color: 0xf0f4f8, size: size * (0.6 + Math.random() * 0.8), life: 0.9 + Math.random() * 0.6, drag: 1.5, gravity: 0.5, alpha: 0.4, grow: 2 });
+    _ev.set((Math.random() - 0.5) * 2.2, 1.6 + Math.random() * 2.2, (Math.random() - 0.5) * 2.2);
+    dust.emit({ pos: p, vel: _ev, color: 0xf2f6fa, size: size * (0.6 + Math.random() * 0.8), life: 0.95 + Math.random() * 0.6, drag: 1.5, gravity: 0.6, alpha: 0.42, grow: 2.1 });
   }
 }
 function sparkle(p, n, color = 0xcff6ff) {
   for (let k = 0; k < n; k++) {
-    _ev.set((Math.random() - 0.5) * 3, Math.random() * 3, (Math.random() - 0.5) * 3);
-    fx.emit({ pos: p, vel: _ev, color, size: 0.25 + Math.random() * 0.2, life: 0.4 + Math.random() * 0.3, drag: 2, gravity: -2 });
+    _ev.set((Math.random() - 0.5) * 3.5, Math.random() * 3.2, (Math.random() - 0.5) * 3.5);
+    fx.emit({ pos: p, vel: _ev, color, size: 0.28 + Math.random() * 0.24, life: 0.42 + Math.random() * 0.3, drag: 2, gravity: -2 });
   }
 }
 
+const enemySys = createEnemySystem(G, { cam, player, sfxHelpers: { steam, sparkle } });
+world.onRemove((b) => { if (b.mesh) scene.remove(b.mesh); });
+
+/* ------------------------------------------------------------------ HUD */
+const mMass = hud.meter('Held', '#48b8ff');
+const mPull = hud.meter('Pull', '#5fd8ff');
+const mPush = hud.meter('Push', '#ffb84a');
+const mState = hud.meter('Phase', '#48b8ff');
+const mHp = hud.meter('HP', '#ff6a5a');
+
+const hudRoot = document.getElementById('hud');
+const topBar = document.createElement('div');
+topBar.className = 'top-bar';
+topBar.innerHTML = `
+  <div class="elem-pills">
+    <span class="e-water on" data-el="water">1 · WATER</span>
+    <span class="e-earth" data-el="earth">2 · EARTH</span>
+    <span class="e-fire" data-el="fire">3 · FIRE</span>
+  </div>
+  <div class="phase-pills">
+    <span class="p-0">MIST</span><span class="arrow">↔</span>
+    <span class="p-1 on">LIQUID</span><span class="arrow">↔</span>
+    <span class="p-2">ICE</span>
+  </div>
+  <div class="phase-hint"></div>`;
+hudRoot.appendChild(topBar);
+const elemPillEls = {
+  water: topBar.querySelector('[data-el="water"]'),
+  earth: topBar.querySelector('[data-el="earth"]'),
+  fire: topBar.querySelector('[data-el="fire"]'),
+};
+const pillEls = [topBar.querySelector('.p-0'), topBar.querySelector('.p-1'), topBar.querySelector('.p-2')];
+const phaseHint = topBar.querySelector('.phase-hint');
+const trialBanner = document.createElement('div');
+trialBanner.className = 'trial-banner';
+hudRoot.appendChild(trialBanner);
+
+function updatePhaseHint() {
+  phaseHint.textContent = I.activeDevice === 'pad'
+    ? 'X condense · Y disperse · D-pad ←↑→ element · D↓ camera'
+    : 'Q condense · E disperse · 1/2/3 element · V camera';
+}
+updatePhaseHint();
+I.onDeviceChange(updatePhaseHint);
+
+const techCd = {};
+function tech(name, color = '#9fe6ff') {
+  const now = performance.now();
+  if (techCd[name] && now - techCd[name] < 4500) return;
+  techCd[name] = now; hud.toast(name, color);
+}
+
+// Protect Ctrl+WASD while rooted
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && hud.started && !hud.paused && /^(Key[A-Z]|Space|Digit\d)$/.test(e.code)) e.preventDefault();
+}, { capture: true });
+
+/* ------------------------------------------------------------------ audio */
+const waterLoop = sfx.loop('water');
+const fireLoop = sfx.loop('fire');
+const humLoop = sfx.loop('hum');
+
 /* ------------------------------------------------------------------ physics listeners */
 let splashBudget = 0;
-world.onStatic((b, speed, n, kind) => {
+world.onStatic((b, speed) => {
   const ud = b.userData;
-  if (ud.fire) { explodeFireball(b); return; }
-  if (!ud.water || ud.frozen) return;
-  if (ud.st === ICE) {
+  if (ud.enemyProj) { enemySys.explodeProjectile(b); return; }
+  if (!ud.el || ud.frozen) return;
+  if (ud.el === WATER && ud.st === 2) {
     if (!ud.held) ud.stick = true;
     if (speed > 6 && splashBudget-- > 0) { sparkle(b.pos, 3); sfx.play('ice', { vol: Math.min(0.5, speed / 40), pitch: 0.9 + Math.random() * 0.3, minGap: 0.05 }); }
     return;
   }
-  if (ud.st === LIQUID && speed > 4.5 && splashBudget-- > 0) {
+  if (ud.el === EARTH && ud.st === 2) {
+    if (!ud.held) ud.stick = true;
+    if (speed > 6 && splashBudget-- > 0) { splash(b.pos, 3, 4, 0x9c8b74, 0.45); sfx.play('thud', { vol: Math.min(0.55, speed / 32), pitch: 0.7, minGap: 0.05 }); }
+    return;
+  }
+  if (ud.el === WATER && ud.st === 1 && speed > 4.5 && splashBudget-- > 0) {
     splash(b.pos, 3 + Math.min(6, speed * 0.25) | 0, Math.min(7, speed * 0.4));
     sfx.play('splash', { vol: Math.min(0.55, speed / 35), pitch: 0.8 + Math.random() * 0.5, minGap: 0.045 });
+  }
+  if (ud.el === EARTH && ud.st === 1 && speed > 6 && splashBudget-- > 0) {
+    splash(b.pos, 3, 4, 0x8f7e66, 0.38);
+    sfx.play('thud', { vol: Math.min(0.45, speed / 35), pitch: 0.85, minGap: 0.06 });
   }
 });
 world.onContact((a, b) => {
   const ua = a.userData, ub = b.userData;
-  if (ua.water && ub.water) {
-    if (ua.st === ICE && !ua.frozen && !ua.held && ub.frozen) ua.stick = true;
-    if (ub.st === ICE && !ub.frozen && !ub.held && ua.frozen) ub.stick = true;
+  if (ua.el && ub.el) {
+    if (ua.st === 2 && (ua.el === WATER || ua.el === EARTH) && !ua.frozen && !ua.held && ub.frozen) ua.stick = true;
+    if (ub.st === 2 && (ub.el === WATER || ub.el === EARTH) && !ub.frozen && !ub.held && ua.frozen) ub.stick = true;
   }
 });
 
 /* ------------------------------------------------------------------ state */
+let activeElem = WATER;
+let camPreset = 'iso'; // 'iso' | 'cinematic'
 const focus = V(0, 1.3, 4), focusPrev = focus.clone(), focusVel = V(), rawFocus = V();
 let height = 1.3, targetH = 1.3, strained = false, focusMode = 'mouse';
-const padOff = V(0, 0, -4), padVel = V(); let padHoldT = 0;
+const padOff = V(0, 0, -4.5), padVel = V(); let padHoldT = 0;
 let lastNdcX = 0, lastNdcY = 0;
 let kPull = 0, kPush = 0, pullF = 0, pushF = 0, prevPush = 0, prevPull = 0;
-let rooted = false, wasRooted = false, rootVis = 0, spouting = false;
+let rooted = false, wasRooted = false, rootVis = 0, lifting = false, liftElem = WATER;
 let hp = 100, hpRegenT = 0;
-let underCount = 0, spoutN = 0, heldN = 0, frozenN = 0, mistN = 0, iceN = 0;
-let IR = 3, shieldF = 0, domState = LIQUID, domFrac = 0;
-let moveSum = 0, pushedN = 0, rumbleT = 0, lastNow = performance.now(), rdt = 1 / 60;
+let underCount = 0, liftN = 0, heldN = 0, frozenN = 0, waterMoveSum = 0, fireMoveSum = 0, pushedN = 0;
+let IR = 3.0, shieldF = 0, domState = 1, domFrac = 0;
+let rumbleT = 0, lastNow = performance.now(), rdt = 1 / 60;
 let stateCounts = [0, 0, 0];
+let earthSpawnAcc = 0, fireSpawnAcc = 0;
+let vortexCharge = 0, vortexDir = 1, prevFocusAng = 0;
+const heldCentroid = V();
 const cohList = [];
+
+function setElement(el) {
+  if (!ELEM_META[el] || activeElem === el) return;
+  activeElem = el;
+  const M = ELEM_META[el];
+  player.robeMat.color.setHex(M.robe);
+  trimMat.color.setHex(M.trim);
+  wristMat.color.setHex(M.trim);
+  capeMat.color.setHex(el === WATER ? 0x164470 : el === EARTH ? 0x385028 : 0x6e1a12);
+  tetherL.setColors(M.ribbonA, M.ribbonB);
+  tetherR.setColors(M.ribbonA, M.ribbonB);
+  whipRibbon.setColors(M.ribbonA, M.ribbonB);
+  for (const k of [WATER, EARTH, FIRE]) elemPillEls[k].classList.toggle('on', k === el);
+  for (let i = 0; i < 3; i++) {
+    pillEls[i].textContent = M.phases[i];
+    pillEls[i].style.color = M.phaseCss[i];
+  }
+  rings.spawn(_a.copy(player.feet).setY(0.1), { color: M.trim, maxRadius: 2.5, life: 0.35 });
+  sfx.play('pop', { vol: 0.45, pitch: el === WATER ? 1.1 : el === EARTH ? 0.75 : 1.35 });
+  hud.toast(M.label, M.phaseCss[1]);
+}
+for (let i = 0; i < 3; i++) {
+  pillEls[i].textContent = ELEM_META.water.phases[i];
+  pillEls[i].style.color = ELEM_META.water.phaseCss[i];
+}
+
+function toggleCameraPreset() {
+  camPreset = camPreset === 'iso' ? 'cinematic' : 'iso';
+  hud.toast(camPreset === 'cinematic' ? 'CINEMATIC 3/4 VIEW' : 'TACTICAL ISO VIEW', '#c8ecff');
+  sfx.play('pop', { vol: 0.35, pitch: 1.2 });
+}
 
 /* ------------------------------------------------------------------ main update */
 G.update = (dt, t) => {
@@ -341,10 +460,16 @@ G.update = (dt, t) => {
   rdt = Math.min(1 / 30, Math.max(1e-4, (now - lastNow) / 1000)); lastNow = now;
   splashBudget = 8;
 
+  if (I.keyPressed('Digit1') || I.btnPressed(PAD.LEFT)) setElement(WATER);
+  if (I.keyPressed('Digit2') || I.btnPressed(PAD.UP)) setElement(EARTH);
+  if (I.keyPressed('Digit3') || I.btnPressed(PAD.RIGHT)) setElement(FIRE);
+  if (I.keyPressed('KeyV') || I.btnPressed(PAD.DOWN)) toggleCameraPreset();
+  if (I.keyPressed('KeyG')) { if (arena.gong.ring(1.2)) enemySys.trial.startOrNext(); }
+
   /* --- verbs: pressure --- */
   const P = I.pad;
-  kPull = I.mouse.buttons[2] ? Math.min(1, kPull + rdt / 0.25) : 0;
-  kPush = I.mouse.buttons[0] ? Math.min(1, kPush + rdt / 0.25) : 0;
+  kPull = I.mouse.buttons[2] ? Math.min(1, kPull + rdt / 0.24) : 0;
+  kPush = I.mouse.buttons[0] ? Math.min(1, kPush + rdt / 0.24) : 0;
   pullF = Math.max(kPull, P.lt);
   pushF = Math.max(kPush, Math.pow(P.rt, 1.15));
   rooted = I.key('ControlLeft') || I.key('ControlRight') || I.key('KeyC') || I.btn(PAD.B);
@@ -361,24 +486,25 @@ G.update = (dt, t) => {
     if (focusMode !== 'pad') { padOff.subVectors(focus, player.feet).setY(0); padVel.set(0, 0, 0); }
     focusMode = 'pad';
   }
-  targetH -= I.mouse.wheel * 0.5;
+  targetH -= I.mouse.wheel * 0.52;
   let hIn = 0;
-  if (I.btn(PAD.RB) || I.btn(PAD.UP)) hIn += 1;
-  if (I.btn(PAD.LB) || I.btn(PAD.DOWN)) hIn -= 1;
-  targetH += hIn * 4.5 * rdt;
+  if (I.btn(PAD.RB)) hIn += 1;
+  if (I.btn(PAD.LB)) hIn -= 1;
+  targetH += hIn * 4.8 * rdt;
   if (I.btnPressed(PAD.RS)) {
-    player.forward(padOff).multiplyScalar(3.2); padVel.set(0, 0, 0); targetH = 1.3;
-    rings.spawn(_a.set(player.feet.x + padOff.x, 0.05, player.feet.z + padOff.z), { color: 0x9fe6ff, maxRadius: 1.2, life: 0.3 });
+    player.forward(padOff).multiplyScalar(3.5); padVel.set(0, 0, 0); targetH = 1.4;
+    rings.spawn(_a.set(player.feet.x + padOff.x, 0.05, player.feet.z + padOff.z), { color: ELEM_META[activeElem].trim, maxRadius: 1.4, life: 0.3 });
   }
   targetH = clamp(targetH, H_MIN, H_MAX);
   height += (targetH - height) * Math.min(1, rdt * 14);
+
   if (focusMode === 'mouse') {
     cam.screenToPlane(I.mouse.ndcX, I.mouse.ndcY, height, rawFocus);
   } else {
     const mag = P.rmag;
     if (mag > 0) cam.moveDir({ x: P.rx / mag, y: -P.ry / mag }, _a); else _a.set(0, 0, 0);
     padHoldT = mag > 0.85 ? padHoldT + rdt : 0;
-    const spd = 15 * Math.pow(mag, 1.7) * (1 + 0.9 * Math.min(1, padHoldT / 0.45));
+    const spd = 16 * Math.pow(mag, 1.65) * (1 + 0.9 * Math.min(1, padHoldT / 0.45));
     _a.multiplyScalar(spd);
     padVel.lerp(_a, Math.min(1, (mag > 0 ? 16 : 30) * rdt));
     padOff.addScaledVector(padVel, rdt);
@@ -395,63 +521,136 @@ G.update = (dt, t) => {
   focusPrev.copy(focus);
   const focusSpeed = focusVel.length();
 
+  // Organic Vortex detection
+  const angNow = Math.atan2(focus.z - _chest.z, focus.x - _chest.x);
+  let dAng = Math.atan2(Math.sin(angNow - prevFocusAng), Math.cos(angNow - prevFocusAng));
+  prevFocusAng = angNow;
+  if (pulling && focusSpeed > 5.5 && Math.abs(dAng) > 0.015) {
+    vortexDir = Math.sign(dAng) || vortexDir;
+    vortexCharge = Math.min(1, vortexCharge + Math.abs(dAng) * 0.9);
+  } else {
+    vortexCharge = Math.max(0, vortexCharge - rdt * 0.85);
+  }
+
   /* --- player --- */
   const mv = I.moveVector();
   cam.moveDir(mv, _wish);
   if (rooted) _wish.set(0, 0, 0);
   _a.subVectors(focus, player.feet); player.faceDir(_a);
-  player.update(dt, _wish, { faceMove: false, speedMul: spouting ? 0.6 : 1 });
+  player.update(dt, _wish, { faceMove: false, speedMul: lifting ? 0.72 : 1 });
   player.setArmTarget('L', focus); player.setArmTarget('R', focus);
+
   if (rooted && !wasRooted) {
-    sfx.play('thud', { vol: 0.5, pitch: 0.8 });
-    rings.spawn(_a.copy(player.feet).setY(player.feet.y + 0.05), { color: 0xffd27a, maxRadius: 2.2, life: 0.35 });
-    for (let k = 0; k < 10; k++) { _ev.set((Math.random() - 0.5) * 5, Math.random() * 1.5, (Math.random() - 0.5) * 5); dust.emit({ pos: player.feet, vel: _ev, color: 0x9a8a70, size: 0.6, life: 0.6, drag: 3, gravity: -4, alpha: 0.6 }); }
-    I.rumble(0.5, 0.2, 90);
+    sfx.play('thud', { vol: 0.55, pitch: 0.75 });
+    rings.spawn(_a.copy(player.feet).setY(player.feet.y + 0.06), { color: 0xffd27a, maxRadius: 2.5, life: 0.38 });
+    for (let k = 0; k < 12; k++) { _ev.set((Math.random() - 0.5) * 5, Math.random() * 1.6, (Math.random() - 0.5) * 5); dust.emit({ pos: player.feet, vel: _ev, color: 0x9a8a70, size: 0.65, life: 0.6, drag: 3, gravity: -4, alpha: 0.65 }); }
+    I.rumble(0.5, 0.25, 90);
   }
   wasRooted = rooted;
 
-  // jump / spout
+  // Jump / Elemental Lift
   const jumpPressed = I.keyPressed('Space') || I.btnPressed(PAD.A);
   const jumpHeld = I.key('Space') || I.btn(PAD.A);
-  if (jumpPressed) {
-    if (underCount >= 8 && !rooted) {
-      spouting = true; tech('WATER SPOUT', '#7fd8ff');
-      sfx.play('splash', { vol: 0.7, pitch: 0.6 }); sfx.play('whoosh', { vol: 0.5, pitch: 0.7 });
-      rings.spawn(_a.copy(player.feet).setY(0.06), { color: 0x7fd8ff, maxRadius: 3, life: 0.5 });
-    } else if (!rooted && player.jump(9.5)) sfx.play('whoosh', { vol: 0.25, pitch: 1.4 });
-  }
-  if (spouting && (!jumpHeld || (spoutN < 5 && underCount < 5))) spouting = false;
-  if (spouting) {
-    const n = Math.max(spoutN, underCount);
-    const Hmax = Math.min(9, 1 + n * 0.12);
-    const tv = clamp((Hmax - player.feet.y) * 3.5, -3, 11);
-    player.body.vel.y += (tv - player.body.vel.y) * Math.min(1, dt * 8) + 22 * dt;
-    if (Math.random() < 0.8) splash(_a.copy(player.feet).setY(Math.max(0.1, player.feet.y - 0.2)), 2, 4, 0xdff4ff, 0.45);
-  }
-
-  /* --- draw new water out of sources --- */
-  IR = (2.4 + 1.6 * pullF) * (rooted ? 1.2 : 1);
-  let drew = 0;
-  for (const s of sources) {
-    s.amount = Math.min(s.cap, s.amount + s.regen * dt);
-    if (!pulling || waters.length >= MAX_WATER || s.amount < 1) { s.acc = 0; continue; }
-    const dxz = Math.hypot(focus.x - s.pos.x, focus.z - s.pos.z);
-    if (dxz > s.r + IR * 0.9 || focus.y - s.top > IR + 2.5) { s.acc = 0; continue; }
-    s.acc += dt * 40 * pullF * rootMul;
-    while (s.acc >= 1 && waters.length < MAX_WATER && s.amount >= 1) {
-      s.acc -= 1; s.amount -= 1; drew++;
-      // spawn on the side of the source nearest the focus
-      const ang = Math.atan2(focus.z - s.pos.z, focus.x - s.pos.x) + (Math.random() - 0.5) * 2.2;
-      const rad = Math.sqrt(Math.random()) * s.r * 0.8;
-      _a.set(s.pos.x + Math.cos(ang) * rad, s.top + 0.15, s.pos.z + Math.sin(ang) * rad);
-      _b.subVectors(focus, _a).normalize().multiplyScalar(5); _b.y += 3;
-      const nb = spawnWater(_a, _b);
-      if (nb) { nb.userData.ctrl = 1.5; if (Math.random() < 0.4) splash(_a, 2, 3); }
+  if (jumpPressed && !rooted) {
+    if (underCount >= 6) {
+      if (liftElem === EARTH) {
+        player.body.vel.y = 14.5;
+        player.body.grounded = false;
+        tech('EARTH PILLAR LAUNCH', '#e2b872');
+        sfx.play('thud', { vol: 0.8, pitch: 0.6 }); sfx.play('crack', { vol: 0.6, pitch: 0.9 });
+        rings.spawn(_a.copy(player.feet).setY(0.08), { color: 0xe2b872, maxRadius: 3.6, life: 0.45 });
+        cam.shake(0.25); I.rumble(0.7, 0.4, 140);
+      } else {
+        lifting = true;
+        tech(liftElem === FIRE ? 'FIRE JET HOVER' : 'WATER SPOUT', liftElem === FIRE ? '#ff9a48' : '#7fd8ff');
+        sfx.play(liftElem === FIRE ? 'fire' : 'splash', { vol: 0.7, pitch: 0.7 });
+        rings.spawn(_a.copy(player.feet).setY(0.08), { color: liftElem === FIRE ? 0xff8a30 : 0x7fd8ff, maxRadius: 3.2, life: 0.5 });
+      }
+    } else if (player.jump(9.6)) {
+      sfx.play('whoosh', { vol: 0.25, pitch: 1.4 });
     }
   }
-  if (drew > 0) {
-    sfx.play('splash', { vol: 0.25, pitch: 1.3 + Math.random() * 0.3, minGap: 0.08 });
-    if (pushing) tech('WATER CANNON', '#5fd8ff');
+  if (lifting && (!jumpHeld || (liftN < 4 && underCount < 4))) lifting = false;
+  if (lifting) {
+    const n = Math.max(liftN, underCount);
+    const Hmax = Math.min(9.2, 1.4 + n * 0.14);
+    const tv = clamp((Hmax - player.feet.y) * 3.8, -3, 11.5);
+    player.body.vel.y += (tv - player.body.vel.y) * Math.min(1, dt * 8) + 22 * dt;
+    if (Math.random() < 0.8) {
+      if (liftElem === FIRE) fx.emit({ pos: _a.copy(player.feet).setY(Math.max(0.15, player.feet.y - 0.1)), vel: V((Math.random() - 0.5) * 2.5, -5, (Math.random() - 0.5) * 2.5), color: 0xff8c2a, size: 0.8, life: 0.35, drag: 1.2 });
+      else splash(_a.copy(player.feet).setY(Math.max(0.1, player.feet.y - 0.2)), 2, 4, 0xdff4ff, 0.45);
+    }
+  }
+
+  /* --- draw new matter out of sources based on activeElem --- */
+  IR = (2.6 + 1.7 * pullF) * (rooted ? 1.22 : 1);
+  let drew = 0;
+
+  if (activeElem === WATER) {
+    for (const s of arena.sources) {
+      s.amount = Math.min(s.cap, s.amount + s.regen * dt);
+      if (!pulling || s.amount < 1) { s.acc = 0; continue; }
+      const dxz = Math.hypot(focus.x - s.pos.x, focus.z - s.pos.z);
+      if (dxz > s.r + IR * 0.95 || focus.y - s.top > IR + 3.0) { s.acc = 0; continue; }
+      s.acc += dt * 42 * pullF * rootMul;
+      while (s.acc >= 1 && s.amount >= 1) {
+        s.acc -= 1; s.amount -= 1; drew++;
+        const ang = Math.atan2(focus.z - s.pos.z, focus.x - s.pos.x) + (Math.random() - 0.5) * 2.2;
+        const rad = Math.sqrt(Math.random()) * s.r * 0.82;
+        _a.set(s.pos.x + Math.cos(ang) * rad, s.top + 0.16, s.pos.z + Math.sin(ang) * rad);
+        _b.subVectors(focus, _a).normalize().multiplyScalar(5.5); _b.y += 3.2;
+        const nb = spawnElem(WATER, _a, _b, 1);
+        if (nb) {
+          nb.userData.ctrl = 1.6;
+          if (Math.random() < 0.35) { splash(_a, 2, 3); arena.addRipple(_a, t); }
+        }
+      }
+    }
+    if (drew > 0) {
+      sfx.play('splash', { vol: 0.25, pitch: 1.3 + Math.random() * 0.3, minGap: 0.08 });
+      if (pushing) tech('WATER CANNON', '#5fd8ff');
+    }
+  } else if (activeElem === EARTH) {
+    if (pulling && focus.y < 4.8) {
+      const groundH = engine.surfaceHeight(focus.x, focus.z, focus.y);
+      earthSpawnAcc += dt * 22 * pullF * rootMul;
+      while (earthSpawnAcc >= 1) {
+        earthSpawnAcc -= 1; drew++;
+        _a.set(focus.x + (Math.random() - 0.5) * 2.4, groundH + 0.25, focus.z + (Math.random() - 0.5) * 2.4);
+        _b.subVectors(focus, _a).normalize().multiplyScalar(5); _b.y += 4.2;
+        const nb = spawnElem(EARTH, _a, _b, 1);
+        if (nb) {
+          nb.userData.ctrl = 1.6;
+          if (Math.random() < 0.45) dust.emit({ pos: _a, vel: V((Math.random() - 0.5) * 3, 2.2, (Math.random() - 0.5) * 3), color: 0x9c8c74, size: 0.7, life: 0.55, drag: 2, alpha: 0.65 });
+        }
+      }
+      if (drew > 0) {
+        sfx.play('crack', { vol: 0.32, pitch: 0.75 + Math.random() * 0.2, minGap: 0.1 });
+        if (Math.random() < 0.25) rings.spawn(V(focus.x, groundH + 0.05, focus.z), { color: 0xc9a268, maxRadius: 2.2, life: 0.3 });
+      }
+    } else earthSpawnAcc = 0;
+  } else if (activeElem === FIRE) {
+    let nearBrazier = null;
+    for (const br of arena.braziers) {
+      if (br.pos.distanceTo(focus) < IR + 2.2) { nearBrazier = br; break; }
+    }
+    if (pulling || pushing) {
+      const rate = (nearBrazier ? 42 : 24) * Math.max(pullF, pushing ? pushF * 0.75 : 0) * rootMul;
+      fireSpawnAcc += dt * rate;
+      while (fireSpawnAcc >= 1) {
+        fireSpawnAcc -= 1; drew++;
+        if (nearBrazier && pulling) {
+          _a.copy(nearBrazier.pos).add(V((Math.random() - 0.5) * 0.7, 0.2, (Math.random() - 0.5) * 0.7));
+          _b.subVectors(focus, _a).normalize().multiplyScalar(7);
+        } else {
+          player.hand(Math.random() < 0.5 ? 'L' : 'R', _a);
+          _b.subVectors(focus, _a).normalize().multiplyScalar(8);
+        }
+        const nb = spawnElem(FIRE, _a, _b, 1);
+        if (nb) nb.userData.ctrl = 1.5;
+      }
+      if (drew > 0 && nearBrazier) tech('BRAZIER SURGE', '#ffb050');
+    } else fireSpawnAcc = 0;
   }
 
   /* --- push direction & context --- */
@@ -460,113 +659,122 @@ G.update = (dt, t) => {
   if (dLen < 1.2) player.forward(_D); else _D.multiplyScalar(1 / dLen);
   _perp.crossVectors(_D, UP); if (_perp.lengthSq() < 1e-4) _perp.set(1, 0, 0); _perp.normalize();
   _pv.copy(player.body.vel).multiplyScalar(1.15);
-  const pushSpeed = (8 + 24 * pushF) * rootMul;
+  const pushSpeed = (9 + 25 * pushF) * rootMul;
   const pushK = 1 - Math.exp(-12 * dt);
-  shieldF = clamp((2.8 - focus.distanceTo(_chest)) / 1.2, 0, 1);
-  const r2 = IR * IR, rMist2 = (IR * 1.6) * (IR * 1.6);
+  shieldF = clamp((2.9 - focus.distanceTo(_chest)) / 1.2, 0, 1);
+  const r2 = IR * IR, rWide2 = (IR * 1.6) * (IR * 1.6);
   const pf = player.feet;
 
-  /* --- per-body control --- */
-  heldN = 0; frozenN = 0; mistN = 0; iceN = 0; underCount = 0; spoutN = 0; moveSum = 0; pushedN = 0;
+  /* --- per-body simulation --- */
+  heldN = 0; frozenN = 0; underCount = 0; liftN = 0; waterMoveSum = 0; fireMoveSum = 0; pushedN = 0;
   stateCounts[0] = stateCounts[1] = stateCounts[2] = 0;
-  let pushedIce = 0, pushedMist = 0, unfroze = 0, w = 0;
-  const blobR = 0.32 * Math.cbrt(Math.max(1, waters.length * 0.4));
-  for (let i = 0; i < waters.length; i++) {
-    const b = waters[i];
+  heldCentroid.set(0, 0, 0);
+  let pushedIce = 0, pushedDisperse = 0, pushedPlasma = 0, unfroze = 0, w = 0;
+  const blobR = 0.34 * Math.cbrt(Math.max(1, particles.length * 0.38));
+
+  for (let i = 0; i < particles.length; i++) {
+    const b = particles[i];
     if (!b.alive) continue;
-    waters[w++] = b;
-    const ud = b.userData, p = b.pos, v = b.vel, st = ud.st;
+    particles[w++] = b;
+    const ud = b.userData, p = b.pos, v = b.vel, st = ud.st, el = ud.el;
     ud.hitCd -= dt; ud.thrown -= dt;
+    if (ud.magma > 0) ud.magma = Math.max(0, ud.magma - dt * 0.25);
+
     const dx = p.x - focus.x, dy = p.y - focus.y, dz = p.z - focus.z;
     const d2 = dx * dx + dy * dy + dz * dz;
     const inR = d2 < r2;
+    const controllable = (el === activeElem);
 
-    // capture / hold
-    if (pulling) {
+    if (pulling && controllable) {
       if (inR) {
-        if (ud.frozen) { if (pullF > 0.3) { unfreeze(b); unfroze++; ud.ctrl = 1.5; } }
-        else ud.ctrl = 1.5;
+        if (ud.frozen) { if (pullF > 0.3) { unfreezeBody(b); unfroze++; ud.ctrl = 1.6; } }
+        else ud.ctrl = 1.6;
       }
-      if (ud.ctrl > 0 && d2 > 150) ud.ctrl = 0;
-    } else ud.ctrl -= dt;
-    ud.held = pulling && ud.ctrl > 0 && !ud.frozen;
+      if (ud.ctrl > 0 && d2 > 180) ud.ctrl = 0;
+    } else {
+      ud.ctrl -= dt;
+    }
+    ud.held = pulling && controllable && ud.ctrl > 0 && !ud.frozen;
 
-    // spout column capture
-    ud.spout = false;
-    if (spouting && !ud.frozen && st !== MIST) {
+    ud.lift = false;
+    if (lifting && !ud.frozen && (el === WATER || el === FIRE) && st !== 0) {
       const sx = p.x - pf.x, sz = p.z - pf.z;
-      if (sx * sx + sz * sz < 9 && p.y < pf.y + 1.5) { ud.spout = true; spoutN++; }
+      if (sx * sx + sz * sz < 10 && p.y < pf.y + 1.6) { ud.lift = true; liftN++; }
     }
 
     if (ud.frozen) {
       frozenN++;
       ud.frozenT += dt;
-      if (ud.frozenT > 32 && Math.random() < dt * 2) { _ev.set(0, -1, 0); dust.emit({ pos: p, vel: _ev, color: 0x9fdcff, size: 0.18, life: 0.5, gravity: -10, alpha: 0.8 }); }
-      if (ud.frozenT > 36) { unfreeze(b); setState(b, LIQUID); }
-      if (inR || ud.ctrl > 0) stateCounts[ICE]++;
+      if (el === WATER && ud.frozenT > 36) { unfreezeBody(b); setPhase(b, 1); }
+      else if (el === EARTH && ud.frozenT > 42) { unfreezeBody(b); setPhase(b, 1); }
+      if (controllable && (inR || ud.ctrl > 0)) stateCounts[st]++;
       continue;
     }
 
-    // pull spring (or spout column / shield orbit)
-    const sp = SP[st];
-    if (ud.spout) {
-      const ang = t * 5 + ud.seed * 6.283;
-      const tx = pf.x + Math.cos(ang) * 0.45, tz = pf.z + Math.sin(ang) * 0.45;
+    const sp = PHYS[el][st];
+    if (ud.lift) {
+      const ang = t * 5.8 + ud.seed * 6.283;
+      const tx = pf.x + Math.cos(ang) * 0.5, tz = pf.z + Math.sin(ang) * 0.5;
       const ty = Math.max(0.2, pf.y * (0.1 + 0.85 * ud.seed) - 0.15);
-      const k = 50, c = 9;
-      v.x += ((tx - p.x) * k - (v.x - player.body.vel.x) * c) * dt;
-      v.y += ((ty - p.y) * k - (v.y - player.body.vel.y) * c) * dt;
-      v.z += ((tz - p.z) * k - (v.z - player.body.vel.z) * c) * dt;
+      v.x += ((tx - p.x) * 52 - (v.x - player.body.vel.x) * 9) * dt;
+      v.y += ((ty - p.y) * 52 - (v.y - player.body.vel.y) * 9) * dt;
+      v.z += ((tz - p.z) * 52 - (v.z - player.body.vel.z) * 9) * dt;
       b.gravityScale = 0;
     } else if (ud.held) {
       heldN++;
-      let tx = focus.x + ud.ox * blobR, ty = focus.y + ud.oy * blobR * 0.8, tz = focus.z + ud.oz * blobR;
+      heldCentroid.add(p);
+      let tx = focus.x + ud.ox * blobR, ty = focus.y + ud.oy * blobR * 0.85, tz = focus.z + ud.oz * blobR;
       if (shieldF > 0) {
-        const ang = t * 2.4 + ud.seed * 6.283;
-        const rr = 1.45 + 0.3 * ud.ox;
+        const ang = t * 2.8 + ud.seed * 6.283;
+        const rr = 1.55 + 0.3 * ud.ox;
         tx += (_chest.x + Math.cos(ang) * rr - tx) * shieldF;
-        ty += (_chest.y - 0.25 + ud.oy * 0.9 - ty) * shieldF;
+        ty += (_chest.y - 0.2 + ud.oy * 0.9 - ty) * shieldF;
         tz += (_chest.z + Math.sin(ang) * rr - tz) * shieldF;
+      } else if (vortexCharge > 0.25) {
+        const hFrac = ud.seed;
+        const ang = t * (7.5 + vortexCharge * 6) * vortexDir + ud.seed * 18;
+        const rad = 0.65 + hFrac * (1.8 + vortexCharge * 1.2);
+        tx = focus.x + Math.cos(ang) * rad;
+        ty = focus.y - 0.8 + hFrac * 3.2;
+        tz = focus.z + Math.sin(ang) * rad;
       }
-      const stiff = st === MIST ? 9 : st === ICE ? 40 : 30;
+      const stiff = st === 0 ? 11 : st === 2 ? 42 : (el === EARTH ? 24 : 32);
       const k = stiff * (0.35 + 0.65 * pullF) * rootMul * (1 + shieldF * 0.6);
-      const c = 2 * Math.sqrt(k) * (st === ICE ? 0.9 : st === MIST ? 1 : 0.55);
-      const fvx = focusVel.x * 0.8, fvy = focusVel.y * 0.8, fvz = focusVel.z * 0.8;
+      const c = 2 * Math.sqrt(k) * (st === 2 ? 0.88 : st === 0 ? 0.95 : 0.56);
+      const fvx = focusVel.x * 0.82, fvy = focusVel.y * 0.82, fvz = focusVel.z * 0.82;
       let ax = (tx - p.x) * k - (v.x - fvx) * c;
       let ay = (ty - p.y) * k - (v.y - fvy) * c;
       let az = (tz - p.z) * k - (v.z - fvz) * c;
-      const am = Math.sqrt(ax * ax + ay * ay + az * az), cap = 160 * rootMul;
-      if (am > cap) { const s = cap / am; ax *= s; ay *= s; az *= s; }
+      const am = Math.sqrt(ax * ax + ay * ay + az * az), cap = 170 * rootMul;
+      if (am > cap) { const sc = cap / am; ax *= sc; ay *= sc; az *= sc; }
       v.x += ax * dt; v.y += ay * dt; v.z += az * dt;
       b.gravityScale = sp.g * (1 - Math.min(1, pullF * 1.5));
     } else {
       b.gravityScale = sp.g;
     }
 
-    // push: velocity-target along player→focus (+footwork, +focus sweep)
-    if (pushing && d2 < 400 && (ud.ctrl > 0 || d2 < (st === MIST ? rMist2 : r2))) {
+    if (pushing && controllable && d2 < 420 && (ud.ctrl > 0 || d2 < (st === 0 ? rWide2 : r2))) {
       let doPush = true;
       if (ud.held) {
-        // pull + push together: only the front of the mass is expelled (cannon), the rest stays gathered
         const proj = dx * _D.x + dy * _D.y + dz * _D.z;
-        if (proj < 0.35 && shieldF < 0.5) doPush = false; else { ud.held = false; heldN--; }
+        if (proj < 0.32 && shieldF < 0.5) doPush = false; else { ud.held = false; heldN--; }
       }
       if (doPush) {
-        const mul = st === MIST ? 0.55 : st === ICE ? 1.25 : 1;
+        const mul = st === 0 ? 0.6 : (el === FIRE && st === 2) ? 1.65 : st === 2 ? 1.25 : 1.0;
         const s = pushSpeed * mul;
         let tvx = _D.x * s + _pv.x + focusVel.x * 0.6;
         let tvy = _D.y * s + _pv.y * 0.5 + focusVel.y * 0.6;
         let tvz = _D.z * s + _pv.z + focusVel.z * 0.6;
-        if (st === MIST) { // wide, fanning push
-          const sp2 = (ud.seed - 0.5) * s * 1.1;
+        if (st === 0) {
+          const sp2 = (ud.seed - 0.5) * s * 1.15;
           tvx += _perp.x * sp2; tvz += _perp.z * sp2; tvy += ud.oy * s * 0.3;
-          pushedMist++;
+          pushedDisperse++;
         }
-        if (st === ICE) pushedIce++;
+        if (el === WATER && st === 2) pushedIce++;
+        if (el === FIRE && st === 2) pushedPlasma++;
         v.x += (tvx - v.x) * pushK; v.y += (tvy - v.y) * pushK; v.z += (tvz - v.z) * pushK;
-        // freshly pushed water stays "yours" for ~1 s (steer it, freeze it mid-flight, recall it)
         if (pulling) ud.ctrl = 0; else if (ud.thrown <= 0) ud.ctrl = Math.max(ud.ctrl, 1.0);
-        ud.thrown = 1.4;
+        ud.thrown = 1.45;
         pushedN++;
         b.gravityScale = sp.g;
       }
@@ -574,49 +782,63 @@ G.update = (dt, t) => {
 
     const spd2 = v.x * v.x + v.y * v.y + v.z * v.z;
     const spd = Math.sqrt(spd2);
-    moveSum += spd;
+    if (el === FIRE) fireMoveSum += spd; else waterMoveSum += spd;
 
-    // ground friction for loose water (low while thrown so waves can slide)
-    if (b.grounded && !ud.held && st !== MIST) {
-      const f = Math.max(0, 1 - (ud.thrown > 0 ? 0.5 : 4.5) * dt);
+    if (b.grounded && !ud.held && st !== 0) {
+      const f = Math.max(0, 1 - (ud.thrown > 0 ? 0.45 : 4.5) * dt);
       v.x *= f; v.z *= f;
     }
-    // released ice freezes when it comes to rest or lands
-    if (st === ICE) {
-      iceN++;
-      if (!ud.held && !ud.spout) {
-        ud.rest = spd < 0.8 ? ud.rest + dt : 0;
-        if ((ud.stick && ud.thrown < 1.2) || ud.rest > 0.4 || (b.grounded && spd < 3 && ud.thrown < 1.2)) freeze(b);
+
+    if (st === 2 && (el === WATER || el === EARTH)) {
+      if (!ud.held && !ud.lift) {
+        ud.rest = spd < 0.85 ? ud.rest + dt : 0;
+        if ((ud.stick && ud.thrown < 1.2) || ud.rest > 0.38 || (b.grounded && spd < 3.2 && ud.thrown < 1.2)) freezeBody(b);
       } else ud.stick = false;
     }
-    // loose mist rains back down after a while (material is conserved)
-    if (st === MIST) {
-      mistN++;
-      if (!ud.held) { ud.idle += dt; if (ud.idle > 10 + ud.seed * 3) setState(b, LIQUID); } else ud.idle = 0;
+
+    if (st === 0 && (el === WATER || el === EARTH)) {
+      if (!ud.held) { ud.idle += dt; if (ud.idle > 10 + ud.seed * 3) setPhase(b, 1); } else ud.idle = 0;
     }
-    // loose liquid that lands in a pool flows back into it
-    if (st === LIQUID && !ud.held && ud.ctrl <= 0 && p.y < 0.7 && spd < 8) {
-      for (const s of sources) {
+
+    if (el === WATER && st === 1 && !ud.held && ud.ctrl <= 0 && p.y < 0.7 && spd < 8) {
+      for (const s of arena.sources) {
         if (s.kind !== 'pool') continue;
         const ax = p.x - s.pos.x, az = p.z - s.pos.z;
-        if (ax * ax + az * az < s.r * s.r * 0.8) { b.alive = false; s.amount = Math.min(s.cap, s.amount + 1); w--; break; }
+        if (ax * ax + az * az < s.r * s.r * 0.82) {
+          b.alive = false; s.amount = Math.min(s.cap, s.amount + 1);
+          arena.addRipple(p, t);
+          w--; break;
+        }
       }
       if (!b.alive) continue;
     }
-    // water under the player's feet (spout fuel)
-    if (st !== MIST) {
+
+    if (st !== 0) {
       const ux = p.x - pf.x, uz = p.z - pf.z;
-      if (ux * ux + uz * uz < 4 && p.y < pf.y + 1.2 && p.y > pf.y - 9) underCount++;
+      if (ux * ux + uz * uz < 4.5 && p.y < pf.y + 1.3 && p.y > pf.y - 9) { underCount++; liftElem = el; }
     }
-    if (inR || ud.ctrl > 0) stateCounts[st]++;
+    if (controllable && (inR || ud.ctrl > 0)) stateCounts[st]++;
+
+    // Temple Gong strike
+    if (spd > 6.5 && p.distanceToSquared(arena.gong.pos) < (arena.gong.radius + 0.5) ** 2) {
+      if (arena.gong.ring(spd / 14)) {
+        enemySys.trial.startOrNext();
+        cam.shake(0.28);
+        I.rumble(0.7, 0.5, 180);
+      }
+    }
   }
-  waters.length = w;
+  particles.length = w;
   if (unfroze > 0) { sfx.play('crack', { vol: 0.5, pitch: 1.3 }); sparkle(focus, 8); }
 
-  /* --- cohesion: nearby liquid attracts slightly so it reads as a mass --- */
+  if (vortexCharge > 0.72 && heldN >= 10) {
+    tech(activeElem === WATER ? 'WHIRLPOOL' : activeElem === EARTH ? 'SAND DEVIL' : 'FIRE TORNADO', ELEM_META[activeElem].phaseCss[1]);
+  }
+
+  /* --- cohesion (liquid water) + cross-element reactions --- */
   cohList.length = 0;
-  for (const b of waters) if (!b.userData.frozen && b.userData.st === LIQUID) cohList.push(b);
-  const COH = 7 * dt;
+  for (const b of particles) if (!b.userData.frozen && b.userData.el === WATER && b.userData.st === 1) cohList.push(b);
+  const COH = 7.5 * dt;
   for (let i = 0; i < cohList.length; i++) {
     const a = cohList[i], pa = a.pos;
     for (let j = i + 1; j < cohList.length; j++) {
@@ -625,11 +847,47 @@ G.update = (dt, t) => {
       const dz = pc.z - pa.z; if (dz > 1 || dz < -1) continue;
       const dy = pc.y - pa.y;
       const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 > 1 || d2 < 0.3) continue;
+      if (d2 > 1 || d2 < 0.28) continue;
       const d = Math.sqrt(d2);
-      const f = COH * (1 - (d - 0.55) / 0.45) / d;
+      const f = COH * (1 - (d - 0.52) / 0.48) / d;
       a.vel.x += dx * f; a.vel.y += dy * f; a.vel.z += dz * f;
       c.vel.x -= dx * f; c.vel.y -= dy * f; c.vel.z -= dz * f;
+    }
+  }
+
+  let reactBudget = 6;
+  for (let i = 0; i < particles.length && reactBudget > 0; i++) {
+    const f = particles[i];
+    if (!f.alive || f.userData.el !== FIRE) continue;
+    const fp = f.pos;
+    for (let j = 0; j < particles.length && reactBudget > 0; j++) {
+      const o = particles[j];
+      if (!o.alive || o.userData.el === FIRE) continue;
+      const dx = o.pos.x - fp.x, dy = o.pos.y - fp.y, dz = o.pos.z - fp.z;
+      if (dx * dx + dy * dy + dz * dz > 0.9) continue;
+      const uo = o.userData;
+      if (uo.el === WATER) {
+        reactBudget--;
+        if (uo.st === 2) {
+          if (uo.frozen) unfreezeBody(o);
+          setPhase(o, 1);
+          steam(o.pos, 4, 1.8);
+          tech('MELT!', '#bff0ff');
+        } else if (uo.st === 1) {
+          setPhase(o, 0);
+          o.vel.y += 2.5;
+          steam(o.pos, 6, 2.2);
+          tech('STEAM EXPLOSION!', '#eef6ff');
+        }
+        f.alive = false;
+        sfx.play('splash', { vol: 0.3, pitch: 1.6, minGap: 0.08 });
+        break;
+      } else if (uo.el === EARTH && uo.st >= 1 && uo.magma < 0.7) {
+        reactBudget--;
+        uo.magma = 1.0;
+        sparkle(o.pos, 3, 0xff7a22);
+        tech('MAGMA ROCK!', '#ff7a2a');
+      }
     }
   }
 
@@ -638,231 +896,122 @@ G.update = (dt, t) => {
   const disp = I.keyPressed('KeyE') || I.btnPressed(PAD.Y);
   if (cond || disp) changeState(cond ? 1 : -1, pulling);
 
-  /* --- push / pull feedback --- */
+  /* --- feedback --- */
   if (pushStart) {
-    sfx.play('whoosh', { vol: 0.35 + 0.3 * Math.min(1, pushedN / 40), pitch: 0.8 + Math.random() * 0.2 });
-    rings.spawn(focus, { color: 0xffd8a0, maxRadius: 1.6 + pushF * 2, life: 0.3, normal: _D, opacity: 0.6 });
-    if (pushedN > 4) cam.shake(0.06 + Math.min(0.2, pushedN / 300));
+    sfx.play(activeElem === FIRE ? 'fire' : 'whoosh', { vol: 0.35 + 0.3 * Math.min(1, pushedN / 40), pitch: 0.85 + Math.random() * 0.2 });
+    rings.spawn(focus, { color: ELEM_META[activeElem].trim, maxRadius: 1.8 + pushF * 2.2, life: 0.32, normal: _D, opacity: 0.65 });
+    if (pushedN > 4) cam.shake(0.06 + Math.min(0.22, pushedN / 280));
   }
-  if (pullStart) rings.spawn(focus, { color: 0x7fd8ff, maxRadius: IR, life: 0.25, opacity: 0.35 });
+  if (pullStart) rings.spawn(focus, { color: ELEM_META[activeElem].trim, maxRadius: IR, life: 0.28, opacity: 0.4 });
   if (pushing && pushedIce >= 4) tech('ICE SPIKES', '#bff0ff');
-  if (pushing && pushedMist >= 10) tech('MIST SCREEN', '#eef4ff');
-  if (pulling && shieldF > 0.6 && heldN >= 10) tech('WATER SHIELD', '#7fd8ff');
-  if (pulling && heldN >= 8 && focusSpeed > 16 && shieldF < 0.3) tech('WATER WHIP', '#5fd8ff');
+  if (pushing && pushedPlasma >= 4) tech('BLUE PLASMA LANCE', '#86d8ff');
+  if (pushing && pushedDisperse >= 8) tech(activeElem === WATER ? 'MIST SCREEN' : activeElem === EARTH ? 'SANDSTORM' : 'EMBER CURTAIN', ELEM_META[activeElem].phaseCss[0]);
+  if (pulling && shieldF > 0.6 && heldN >= 8) tech(`${ELEM_META[activeElem].label} SHIELD`, ELEM_META[activeElem].phaseCss[1]);
+  if (pulling && heldN >= 8 && focusSpeed > 16 && shieldF < 0.3) tech(`${ELEM_META[activeElem].label} WHIP`, ELEM_META[activeElem].phaseCss[1]);
 
-  // rumble scales with how much water you're moving
   rumbleT -= rdt;
   if (rumbleT <= 0 && I.activeDevice === 'pad' && (pulling || pushing)) {
     rumbleT = 0.1;
-    const amt = Math.min(1, (heldN + pushedN) / 90);
-    I.rumble(amt * pushF * 0.8 + 0.05, amt * pullF * 0.6 + 0.04, 130);
+    const amt = Math.min(1, (heldN + pushedN) / 85);
+    I.rumble(amt * pushF * 0.82 + 0.05, amt * pullF * 0.6 + 0.04, 130);
   }
 
-  /* --- fire spirit & fireballs --- */
-  updateSpirit(dt, t);
-  updateFireballs(dt);
+  enemySys.updateEnemies(dt, t, {
+    particles,
+    isBlinding: (b) => b.userData.st === 0 && (b.userData.el === WATER || b.userData.el === EARTH),
+    onPlayerDamage: (dmg, vel) => {
+      hp -= dmg; hpRegenT = 3;
+      player.hitFlash = 0.25;
+      if (!rooted) { _a.copy(vel).setY(0).normalize().multiplyScalar(7.5); _a.y = 3.4; player.knock(_a); }
+      else floatText(_a.copy(_chest).setY(_chest.y + 0.8), 'ROOTED', { color: '#ffd27a', size: 14 });
+      floatText(_chest, `-${dmg}`, { color: '#ff7a5a', size: 18 });
+      cam.shake(0.35); G.hitStop = 0.04; I.rumble(0.8, 0.5, 200);
+      sfx.play('thud', { vol: 0.6 });
+      if (hp <= 0) { hp = 100; hud.toast('RECOVERED — shield or blind with mist/sand!', '#ff9a6a'); }
+    },
+  });
 
-  /* --- water vs dummies / spirit --- */
-  waterHits(dt);
+  processElementHits(dt);
+  arena.updateArena(dt, t);
 
-  // player HP regen
   hpRegenT -= dt;
-  if (hpRegenT <= 0) hp = Math.min(100, hp + 6 * dt);
+  if (hpRegenT <= 0) hp = Math.min(100, hp + 6.5 * dt);
 };
 
 /* ------------------------------------------------------------------ condense / disperse */
 function changeState(dir, pulling) {
-  let n = 0, froze = 0, toMist = 0, toLiquid = 0;
-  const r2 = (IR + 0.5) * (IR + 0.5);
-  for (const b of waters) {
+  let n = 0, froze = 0, toDisp = 0, toMid = 0, toCond = 0;
+  const r2 = (IR + 0.8) * (IR + 0.8);
+  for (const b of particles) {
     const ud = b.userData;
+    if (ud.el !== activeElem) continue;
     if (!(ud.ctrl > 0 || b.pos.distanceToSquared(focus) < r2)) continue;
     if (ud.frozen) {
-      if (dir < 0) { unfreeze(b); setState(b, LIQUID); n++; toLiquid++; }
+      if (dir < 0) { unfreezeBody(b); setPhase(b, 1); n++; toMid++; }
       continue;
     }
     const ns = clamp(ud.st + dir, 0, 2);
     if (ns === ud.st) continue;
-    setState(b, ns); n++;
-    if (ns === ICE) {
-      if (!(pulling && ud.ctrl > 0)) { freeze(b); froze++; if (froze < 30 && Math.random() < 0.5) sparkle(b.pos, 2); }
-    } else if (ns === MIST) { toMist++; if (Math.random() < 0.5) steam(b.pos, 1, 1.2); b.vel.y += 1.5; }
-    else toLiquid++;
+    setPhase(b, ns); n++;
+    if (ns === 2) {
+      toCond++;
+      if ((activeElem === WATER || activeElem === EARTH) && !(pulling && ud.ctrl > 0)) {
+        freezeBody(b); froze++;
+        if (froze < 28 && Math.random() < 0.5) sparkle(b.pos, 2, ELEM_META[activeElem].phaseHex[2]);
+      }
+    } else if (ns === 0) {
+      toDisp++;
+      if (activeElem === WATER && Math.random() < 0.5) steam(b.pos, 1, 1.3);
+      b.vel.y += 1.5;
+    } else toMid++;
   }
   if (n === 0) {
     sfx.play('pop', { vol: 0.4, pitch: 0.6 });
     rings.spawn(focus, { color: 0x888888, maxRadius: IR, life: 0.25, opacity: 0.3 });
     return;
   }
-  const target = dir > 0 ? (froze > 0 || toLiquid === 0 ? ICE : LIQUID) : (toMist > 0 ? MIST : LIQUID);
-  rings.spawn(focus, { color: STATE_HEX[target], maxRadius: IR + 0.6, life: 0.4, opacity: 0.7 });
-  if (target === ICE) {
-    sfx.play('ice', { vol: 0.8, pitch: 1 }); sfx.play('crack', { vol: 0.35, pitch: 1.6 });
-    sparkle(focus, 14);
-    if (froze >= 12) tech('ICE WALL', '#bff0ff');
-  } else if (target === MIST) { sfx.play('whoosh', { vol: 0.35, pitch: 1.8 }); steam(focus, 10, 2); }
-  else sfx.play('splash', { vol: 0.45, pitch: 1.1 });
-  I.rumble(0.25, 0.35, 90);
+  const target = dir > 0 ? (toCond > 0 ? 2 : 1) : (toDisp > 0 ? 0 : 1);
+  const M = ELEM_META[activeElem];
+  rings.spawn(focus, { color: M.phaseHex[target], maxRadius: IR + 0.8, life: 0.42, opacity: 0.78 });
+  if (target === 2) {
+    if (activeElem === WATER) { sfx.play('ice', { vol: 0.8, pitch: 1 }); sfx.play('crack', { vol: 0.35, pitch: 1.6 }); if (froze >= 10) tech('ICE WALL', '#bff0ff'); }
+    else if (activeElem === EARTH) { sfx.play('thud', { vol: 0.85, pitch: 0.65 }); if (froze >= 8) tech('STONE MONOLITH', '#78e0b8'); }
+    else { sfx.play('zap', { vol: 0.7, pitch: 1.25 }); tech('BLUE PLASMA', '#86d8ff'); }
+    sparkle(focus, 14, M.phaseHex[2]);
+  } else if (target === 0) {
+    sfx.play('whoosh', { vol: 0.4, pitch: 1.6 });
+    if (activeElem === WATER) steam(focus, 10, 2);
+  } else {
+    sfx.play(activeElem === WATER ? 'splash' : activeElem === EARTH ? 'crack' : 'fire', { vol: 0.45, pitch: 1.1 });
+  }
+  I.rumble(0.28, 0.38, 95);
 }
 
-/* ------------------------------------------------------------------ fire spirit */
-function updateSpirit(dt, t) {
-  const s = spirit;
-  if (s.dead > 0) {
-    s.dead -= dt; spiritG.visible = false;
-    if (s.dead <= 0) {
-      const a = Math.random() * Math.PI * 2;
-      s.pos.set(Math.cos(a) * 30, 2.4, Math.sin(a) * 30); s.hp = s.maxHp; s.vel.set(0, 0, 0); s.fireT = 3;
-      spiritG.visible = true;
-      hud.toast('A fire spirit appears', '#ffb070');
-    }
-    return;
-  }
-  const chest = player.chest(_c);
-  const dx = chest.x - s.pos.x, dz = chest.z - s.pos.z, dist = Math.hypot(dx, dz) || 1;
-  const want = dist > 9 ? 1.7 : dist < 6 ? -1.2 : 0;
-  s.vel.x += (dx / dist * want - s.vel.x) * Math.min(1, dt * 1.2);
-  s.vel.z += (dz / dist * want - s.vel.z) * Math.min(1, dt * 1.2);
-  s.pos.x += s.vel.x * dt; s.pos.z += s.vel.z * dt;
-  s.pos.y += ((2.4 + Math.sin(t * 2.1) * 0.3) - s.pos.y) * Math.min(1, dt * 3);
-  const r = Math.hypot(s.pos.x, s.pos.z); if (r > 37) { s.pos.x *= 37 / r; s.pos.z *= 37 / r; }
-  // mist between spirit and player blinds it
-  let mistBlock = 0;
-  const sx = chest.x - s.pos.x, sy = chest.y - s.pos.y, sz = chest.z - s.pos.z, sl2 = sx * sx + sy * sy + sz * sz;
-  for (const b of waters) {
-    if (b.userData.st !== MIST) continue;
-    const px = b.pos.x - s.pos.x, py = b.pos.y - s.pos.y, pz = b.pos.z - s.pos.z;
-    const tt = clamp((px * sx + py * sy + pz * sz) / sl2, 0, 1);
-    const qx = px - sx * tt, qy = py - sy * tt, qz = pz - sz * tt;
-    if (qx * qx + qy * qy + qz * qz < 2.6) { mistBlock++; if (mistBlock >= 4) break; }
-  }
-  const wasBlind = s.blind;
-  s.blind = mistBlock >= 4;
-  if (!s.blind) s.lastSeen.copy(chest);
-  if (s.blind && !wasBlind) floatText(_a.copy(s.pos).setY(s.pos.y + 1), '?!', { color: '#ffd27a', size: 22 });
-  // fire
-  s.fireT -= dt;
-  if (s.fireT <= 0 && dist < 28) {
-    s.fireT = 2.4 + Math.random() * 1.2;
-    _a.copy(s.blind ? s.lastSeen : chest);
-    if (s.blind) { _a.x += (Math.random() - 0.5) * 7; _a.z += (Math.random() - 0.5) * 7; }
-    _b.subVectors(_a, s.pos).normalize().multiplyScalar(7.5);
-    const m = new THREE.Mesh(fbGeo, fbMat); scene.add(m);
-    const fb = world.add(new Body({ pos: s.pos, vel: _b, radius: 0.35, mass: 2, gravityScale: 0, drag: 0, restitution: 0.3, life: 8, mesh: m, userData: { fire: true } }));
-    fb.pos.addScaledVector(_b, 0.12);
-    fireballs.push(fb);
-    sfx.play('fire', { vol: 0.5, pitch: 1.2 });
-  }
-  // visuals
-  if (s.flash > 0) s.flash -= dt;
-  spiritG.position.copy(s.pos);
-  spiritG.rotation.y = Math.atan2(dx, dz);
-  const k = 0.75 + 0.25 * (s.hp / s.maxHp);
-  spCore.scale.setScalar(k * (1 + Math.sin(t * 13) * 0.05));
-  spShell.scale.setScalar(k * (1 + Math.sin(t * 7) * 0.08));
-  spCoreMat.color.setHex(s.flash > 0 ? 0xffffff : 0xffd27a);
-  spLight.intensity = 14 + Math.sin(t * 17) * 4;
-  for (let i = 0; i < 2; i++) {
-    _ev.set((Math.random() - 0.5) * 1.2, 1.5 + Math.random() * 1.5, (Math.random() - 0.5) * 1.2);
-    _ep.set(s.pos.x + (Math.random() - 0.5) * 0.8, s.pos.y + (Math.random() - 0.3) * 0.6, s.pos.z + (Math.random() - 0.5) * 0.8);
-    fx.emit({ pos: _ep, vel: _ev, color: Math.random() < 0.5 ? 0xff7a2a : 0xffc04a, size: 0.8 + Math.random() * 0.6, life: 0.45, drag: 1, gravity: 2, grow: 0.3 });
-  }
-  const f = Math.max(0, s.hp / s.maxHp);
-  spBar.scale.x = Math.max(0.001, f); spBar.position.x = -(1 - f) * 0.6;
-  spBarG.quaternion.copy(G.camera.quaternion).premultiply(_q.copy(spiritG.quaternion).invert());
-}
-function damageSpirit(dmg, p) {
-  const s = spirit;
-  if (s.dead > 0) return;
-  s.hp -= dmg; s.flash = 0.1;
-  floatText(p, Math.max(1, Math.round(dmg)).toString(), { color: '#9fe6ff', size: 14 + Math.min(20, dmg * 0.6) });
-  if (s.hp <= 0) {
-    s.dead = 6;
-    steam(s.pos, 40, 3); sparkle(s.pos, 20, 0xffa040);
-    sfx.play('fire', { vol: 0.8, pitch: 0.5 }); sfx.play('splash', { vol: 0.8, pitch: 0.6 });
-    hud.toast('SPIRIT EXTINGUISHED', '#9fe6ff');
-    cam.shake(0.3); G.hitStop = 0.08; I.rumble(0.8, 0.6, 250);
-    for (const fb of fireballs) if (fb.alive) explodeFireball(fb);
-  }
-}
-function explodeFireball(fb) {
-  if (!fb.alive) return;
-  fb.alive = false;
-  for (let k = 0; k < 14; k++) {
-    _ev.set((Math.random() - 0.5) * 6, Math.random() * 4, (Math.random() - 0.5) * 6);
-    fx.emit({ pos: fb.pos, vel: _ev, color: Math.random() < 0.5 ? 0xff7a2a : 0xffd04a, size: 0.6 + Math.random() * 0.5, life: 0.4, drag: 2, gravity: 2 });
-  }
-  sfx.play('fire', { vol: 0.35, pitch: 0.9, minGap: 0.05 });
-}
-function updateFireballs(dt) {
-  const chest = player.chest(_c);
-  let w = 0;
-  for (let i = 0; i < fireballs.length; i++) {
-    const fb = fireballs[i];
-    if (!fb.alive) continue;
-    fireballs[w++] = fb;
-    _ev.set((Math.random() - 0.5) * 0.6, 0.8, (Math.random() - 0.5) * 0.6);
-    fx.emit({ pos: fb.pos, vel: _ev, color: Math.random() < 0.5 ? 0xff6a1a : 0xffb040, size: 0.9, life: 0.35, drag: 1, gravity: 1, grow: 0.2 });
-    // vs water: liquid / mist extinguish (becoming steam), ice blocks (and chips)
-    let hit = null;
-    for (const b of waters) {
-      const dx = b.pos.x - fb.pos.x, dy = b.pos.y - fb.pos.y, dz = b.pos.z - fb.pos.z;
-      const rr = b.userData.st === MIST ? 1.0 : 0.72;
-      if (dx * dx + dy * dy + dz * dz < rr * rr) { hit = b; break; }
-    }
-    if (hit) {
-      const ud = hit.userData;
-      if (ud.st === ICE) {
-        if (ud.frozen) unfreeze(hit);
-        setState(hit, LIQUID);
-        sparkle(fb.pos, 10); sfx.play('ice', { vol: 0.6, pitch: 0.8 }); sfx.play('crack', { vol: 0.4 });
-        floatText(fb.pos, 'BLOCKED', { color: '#bff0ff', size: 15 });
-      } else {
-        setState(hit, MIST); hit.vel.y += 2;
-        steam(fb.pos, 14, 1.8);
-        sfx.play('fire', { vol: 0.4, pitch: 0.45 }); sfx.play('splash', { vol: 0.35, pitch: 1.6 });
-        floatText(fb.pos, 'TSSS', { color: '#e8f1ff', size: 14 });
-      }
-      fb.alive = false;
-      continue;
-    }
-    // vs player
-    const px = chest.x - fb.pos.x, py = (chest.y - 0.3) - fb.pos.y, pz = chest.z - fb.pos.z;
-    if (px * px + py * py + pz * pz < 0.95 * 0.95) {
-      hp -= 14; hpRegenT = 3;
-      player.hitFlash = 0.25;
-      if (!rooted) { _a.copy(fb.vel).setY(0).normalize().multiplyScalar(7); _a.y = 3.5; player.knock(_a); }
-      else floatText(_a.copy(chest).setY(chest.y + 0.8), 'ROOTED', { color: '#ffd27a', size: 13 });
-      floatText(chest, '-14', { color: '#ff7a5a', size: 18 });
-      cam.shake(0.35); G.hitStop = 0.04; I.rumble(0.8, 0.5, 200);
-      sfx.play('thud', { vol: 0.6 });
-      explodeFireball(fb);
-      if (hp <= 0) { hp = 100; hud.toast('SCORCHED — try a shield or mist', '#ff8a5a'); }
-    }
-  }
-  fireballs.length = w;
-}
+/* ------------------------------------------------------------------ elemental hits */
+const DMG_TABLE = {
+  water: [0.04, 0.1, 0.5],
+  earth: [0.06, 0.28, 0.65],
+  fire:  [0.09, 0.22, 0.72],
+};
+function processElementHits(dt) {
+  const dList = dummies.list;
+  const eList = enemySys.enemies;
 
-/* ------------------------------------------------------------------ water vs targets */
-const DMG = [0.03, 0.08, 0.45];      // damage per m/s of impact, per body
-const IMPK = [1.2, 0.45, 0.45];      // impulse per (m/s * mass)
-const SPDMG = [0.12, 0.22, 0.3];     // vs fire spirit (water is super-effective)
-function waterHits(dt) {
-  const list = dummies.list;
-  const s = spirit, sAlive = s.dead <= 0;
-  for (const b of waters) {
+  for (const b of particles) {
     const ud = b.userData;
-    if (ud.frozen || ud.hitCd > 0 || ud.spout) continue;
+    if (ud.frozen || ud.hitCd > 0 || ud.lift) continue;
     const v = b.vel;
     const sp2 = v.x * v.x + v.y * v.y + v.z * v.z;
     if (sp2 < 9) continue;
     const p = b.pos;
-    if (sp2 >= 25) {
-      for (const d of list) {
+    const baseDmg = DMG_TABLE[ud.el][ud.st] * (ud.magma > 0.2 ? 1.55 : 1);
+
+    if (sp2 >= 20) {
+      for (const d of dList) {
         if (d.dead > 0) continue;
         const dx0 = p.x - d.pos.x, dz0 = p.z - d.pos.z;
-        if (dx0 > 1 || dx0 < -1 || dz0 > 1 || dz0 < -1) continue;
-        const cy = Math.max(d.pos.y + 0.3, Math.min(p.y, d.pos.y + 2.1));
+        if (dx0 > 1.1 || dx0 < -1.1 || dz0 > 1.1 || dz0 < -1.1) continue;
+        const cy = clamp(p.y, d.pos.y + 0.3, d.pos.y + 2.1);
         _a.set(dx0, p.y - cy, dz0);
         const rr = d.radius + b.radius;
         const dist2 = _a.lengthSq();
@@ -873,202 +1022,332 @@ function waterHits(dt) {
         p.addScaledVector(_a, rr - dist);
         if (vn > -2) continue;
         const speed = -vn;
-        d._dmg += speed * DMG[ud.st];
-        d._imp.addScaledVector(v, b.mass * IMPK[ud.st]);
-        v.addScaledVector(_a, -vn * 1.2); v.multiplyScalar(ud.st === ICE ? 0.5 : 0.35);
-        ud.hitCd = 0.25;
-        if (splashBudget-- > 0) { if (ud.st === ICE) sparkle(p, 4); else splash(p, 4, 5); }
+        d._dmg += speed * baseDmg;
+        d._imp.addScaledVector(v, b.mass * 0.45);
+        if (ud.el === FIRE || ud.magma > 0.2) d._burn = 2.5;
+        if (ud.el === WATER && ud.st === 2) d._chill = 2.5;
+        v.addScaledVector(_a, -vn * 1.15); v.multiplyScalar(0.45);
+        ud.hitCd = 0.24;
+        if (splashBudget-- > 0) {
+          if (ud.el === WATER && ud.st === 2) sparkle(p, 4);
+          else if (ud.el === FIRE) sparkle(p, 4, ud.st === 2 ? 0x86d8ff : 0xff9a38);
+          else splash(p, 4, 5, ud.el === EARTH ? 0x9c8b70 : 0xcfeeff);
+        }
         break;
       }
     }
-    if (sAlive && ud.hitCd <= 0) {
-      const dx = p.x - s.pos.x, dy = p.y - s.pos.y, dz = p.z - s.pos.z;
-      if (dx * dx + dy * dy + dz * dz < 1.2 * 1.2) {
+
+    for (const e of eList) {
+      if (!e.alive || e.dead > 0 || ud.hitCd > 0) continue;
+      const ey = e.kind === 'sentinel' ? e.pos.y + 1.4 : e.pos.y;
+      const dx = p.x - e.pos.x, dy = p.y - ey, dz = p.z - e.pos.z;
+      const rr = e.radius + b.radius + 0.2;
+      if (dx * dx + dy * dy + dz * dz < rr * rr) {
         const speed = Math.sqrt(sp2);
-        damageSpirit(speed * SPDMG[ud.st], p);
-        s.vel.addScaledVector(v, b.mass * 0.05);
-        ud.hitCd = 0.3;
-        if (ud.st === LIQUID) { setState(b, MIST); steam(p, 4, 1.4); sfx.play('fire', { vol: 0.3, pitch: 0.4, minGap: 0.06 }); }
-        v.multiplyScalar(-0.3);
+        enemySys.damageEnemy(e, speed * baseDmg * 1.5, p, ud.el);
+        e.vel.addScaledVector(v, b.mass * 0.05);
+        ud.hitCd = 0.28;
+        if (e.kind === 'wraith' && ud.el === WATER && ud.st === 1) {
+          setPhase(b, 0); steam(p, 5, 1.6); sfx.play('fire', { vol: 0.25, pitch: 0.4, minGap: 0.06 });
+        }
+        v.multiplyScalar(-0.25);
+        break;
       }
     }
   }
-  // flush accumulated hits so a mass reads as one big impact, not 40 tiny ones
-  for (const d of list) {
+
+  for (const d of dList) {
+    if (d._burn > 0 && d.dead <= 0) {
+      d._burn -= dt;
+      if (Math.random() < dt * 10) fx.emit({ pos: V(d.pos.x + (Math.random() - 0.5) * 0.6, 1.1 + Math.random() * 0.9, d.pos.z + (Math.random() - 0.5) * 0.6), vel: V(0, 1.8, 0), color: 0xff7a22, size: 0.55, life: 0.35 });
+    }
+    if (d._chill > 0 && d.dead <= 0) {
+      d._chill -= dt;
+      if (Math.random() < dt * 6) fx.emit({ pos: V(d.pos.x + (Math.random() - 0.5) * 0.6, 1.0 + Math.random() * 0.9, d.pos.z + (Math.random() - 0.5) * 0.6), vel: V(0, 0.3, 0), color: 0xbff4ff, size: 0.3, life: 0.4 });
+    }
     d._t -= dt;
     if (d._t > 0 || d._dmg < 0.4) { if (d.dead > 0) { d._dmg = 0; d._imp.set(0, 0, 0); } continue; }
-    const im = d._imp.length(), cap = 900;
+    const im = d._imp.length(), cap = 920;
     if (im > cap) d._imp.multiplyScalar(cap / im);
     const dmg = d._dmg;
     dummies.hit(d, d._imp, dmg, dummies.center(d, _b));
     sfx.play('hit', { vol: Math.min(0.9, 0.25 + dmg / 40), pitch: 0.8 + Math.random() * 0.3 });
-    if (dmg > 18) { G.hitStop = Math.min(0.09, 0.03 + dmg / 800); cam.shake(Math.min(0.45, dmg / 90)); I.rumble(Math.min(1, dmg / 50), 0.4, 140); }
+    if (dmg > 18) { G.hitStop = Math.min(0.085, 0.025 + dmg / 850); cam.shake(Math.min(0.45, dmg / 90)); I.rumble(Math.min(1, dmg / 50), 0.4, 140); }
     d._dmg = 0; d._imp.set(0, 0, 0); d._t = 0.12;
   }
 }
 
-/* ------------------------------------------------------------------ late update: collisions w/ ice, render */
+/* ------------------------------------------------------------------ lateUpdate */
 let waveN = 0;
 G.lateUpdate = (dt, t) => {
-  // player vs frozen ice (walls block you; you can stand on them)
   const pb = player.body;
-  for (const b of waters) {
+  for (const b of particles) {
     if (!b.userData.frozen) continue;
     const dx0 = pb.pos.x - b.pos.x, dz0 = pb.pos.z - b.pos.z;
-    if (dx0 > 1 || dx0 < -1 || dz0 > 1 || dz0 < -1) continue;
-    const cy = clamp(b.pos.y, pb.pos.y, pb.pos.y + 0.9);
-    _a.set(dx0, cy - b.pos.y, dz0); // ice centre -> closest point on the player's spine
-    const rr = player.radius + b.radius;
+    if (dx0 > 1.1 || dx0 < -1.1 || dz0 > 1.1 || dz0 < -1.1) continue;
+    const cy = clamp(b.pos.y, pb.pos.y, pb.pos.y + 0.95);
+    _a.set(dx0, cy - b.pos.y, dz0);
+    const rr = player.radius + b.radius + 0.08;
     const d2 = _a.lengthSq();
     if (d2 > rr * rr) continue;
     const d = Math.sqrt(d2) || 0.001;
     _a.multiplyScalar(1 / d);
     const pen = rr - d;
-    if (_a.y > 0.55) { pb.pos.y += pen / Math.max(0.55, _a.y) * 0.9; if (pb.vel.y < 0) pb.vel.y = 0; pb.grounded = true; }
+    if (_a.y > 0.5) { pb.pos.y += pen / Math.max(0.55, _a.y) * 0.9; if (pb.vel.y < 0) pb.vel.y = 0; pb.grounded = true; }
     else { pb.pos.x += _a.x * pen; pb.pos.z += _a.z * pen; const vn = pb.vel.x * _a.x + pb.vel.z * _a.z; if (vn < 0) { pb.vel.x -= _a.x * vn; pb.vel.z -= _a.z * vn; } }
   }
   player._sync(0);
-  // stance visuals
-  rootVis += ((rooted ? 1 : 0) - rootVis) * Math.min(1, rdt * 12);
-  legs.scale.set(1 + rootVis * 0.7, 1 - rootVis * 0.25, 1 + rootVis * 0.35);
-  player.group.position.y = player.feet.y - rootVis * 0.12;
-  rootRing.position.set(player.feet.x, player.feet.y + 0.04, player.feet.z);
-  rootRingMat.opacity = rootVis * (0.55 + 0.25 * Math.sin(t * 10));
-  rootRing.scale.setScalar(1 + rootVis * 0.25);
 
-  // camera (leans a little toward the focus)
-  _a.subVectors(focus, player.feet).setY(0).multiplyScalar(0.45);
-  cam.update(rdt, player.feet, _a);
+  rootVis += ((rooted ? 1 : 0) - rootVis) * Math.min(1, rdt * 12);
+  legs.scale.set(1 + rootVis * 0.7, 1 - rootVis * 0.24, 1 + rootVis * 0.35);
+  player.group.position.y = player.feet.y - rootVis * 0.12;
+  const moveSpd = Math.hypot(player.vel.x, player.vel.z);
+  cape.rotation.x = 0.18 + Math.min(0.65, moveSpd * 0.075) + Math.sin(t * 7) * 0.04;
+  rootRing.position.set(player.feet.x, player.feet.y + 0.05, player.feet.z);
+  rootRingMat.opacity = rootVis * (0.55 + 0.25 * Math.sin(t * 10));
+  rootRing.scale.setScalar(1 + rootVis * 0.28);
+
+  const wantAngle = camPreset === 'cinematic' ? 0.34 : 0.88;
+  const wantDist = camPreset === 'cinematic' ? 16.5 : 26;
+  cam.angle += (wantAngle - cam.angle) * Math.min(1, rdt * 6);
+  cam.distance += (wantDist - cam.distance) * Math.min(1, rdt * 6);
+
+  _a.subVectors(focus, player.feet).setY(0).multiplyScalar(0.42);
+  _b.copy(player.feet);
+  if (camPreset === 'cinematic') _b.y += 1.45;
+  cam.update(rdt, _b, _a);
   engine.followShadow(player.feet);
 
-  renderWater(t);
-  renderFocus(t);
-  renderSources(t);
+  liqMat.uniforms.uTime.value = t;
+  fireMat.uniforms.uTime.value = t;
+  renderElements(t);
+  renderFocusAndRibbons(t);
   updateHud();
 
-  // audio
-  const n = Math.max(1, waters.length - frozenN);
-  waterLoop.set(Math.min(1, moveSum / 500) * 0.9, 0.7 + Math.min(1, moveSum / n / 18) * 0.8);
-  humLoop.set(pullF * Math.min(1, heldN / 40) * 0.3 + pushF * Math.min(1, pushedN / 40) * 0.15, 0.8 + heldN / 160 + pushF * 0.4);
+  const n = Math.max(1, particles.length - frozenN);
+  waterLoop.set(Math.min(1, waterMoveSum / 480) * 0.85, 0.72 + Math.min(1, waterMoveSum / n / 18) * 0.8);
+  fireLoop.set(Math.min(1, fireMoveSum / 260) * 0.75, 0.7 + Math.min(1, fireMoveSum / n / 18) * 0.6);
+  humLoop.set(pullF * Math.min(1, heldN / 36) * 0.32 + pushF * Math.min(1, pushedN / 36) * 0.18, 0.8 + heldN / 150 + pushF * 0.4);
 };
 
-function renderWater(t) {
-  let nl = 0, ni = 0, nm = 0;
+function renderElements(t) {
+  let nLiq = 0, nIce = 0, nMist = 0, nRock = 0, nMono = 0, nSand = 0, nFire = 0;
   waveN = 0;
-  for (const b of waters) {
+
+  for (const b of particles) {
     const ud = b.userData, p = b.pos, v = b.vel;
     const sp = v.length();
-    if (ud.st === LIQUID) {
-      const r = WR * (ud.held ? 1.62 : 1.45) * (0.92 + 0.16 * Math.sin(t * 9 + ud.seed * 30));
+
+    if (ud.el === WATER) {
+      if (ud.st === 1) {
+        const r = PR * (ud.held ? 1.68 : 1.48) * (0.92 + 0.16 * Math.sin(t * 9 + ud.seed * 30));
+        if (sp > 2.4) {
+          _a.copy(v).multiplyScalar(1 / sp); _q.setFromUnitVectors(UP, _a);
+          const st = 1 + Math.min(1.45, sp * 0.05);
+          _s.set(r / Math.sqrt(st), r * st, r / Math.sqrt(st));
+        } else if (b.grounded && !ud.held) { _q.identity(); _s.set(r * 1.5, r * 0.45, r * 1.5); }
+        else { _q.identity(); _s.set(r, r, r); }
+        _m.compose(p, _q, _s); liqMesh.setMatrixAt(nLiq, _m);
+        _col.copy(ud.held ? COL_W_HELD : COL_W_DEEP).lerp(COL_W_FOAM, clamp((sp - 4.5) / 20, 0, 0.88));
+        liqMesh.setColorAt(nLiq, _col); nLiq++;
+        if (b.grounded && sp > 9 && ud.thrown > 0) { waveN++; if (Math.random() < 0.35) splash(p, 1, 3, 0xe8f7ff, 0.5); }
+      } else if (ud.st === 2) {
+        const r = PR;
+        if (!ud.frozen && sp > 3.5) {
+          _a.copy(v).multiplyScalar(1 / sp); _q.setFromUnitVectors(UP, _a);
+          _s.set(r * 0.72, r * 2.25, r * 0.72);
+        } else { _q.copy(ud.rq); _s.set(r * 1.32, r * 1.62, r * 1.32); }
+        _m.compose(p, _q, _s); iceMesh.setMatrixAt(nIce, _m);
+        _col.copy(ud.frozen ? COL_ICE : COL_ICE_FLY);
+        if (ud.frozen && ud.frozenT > 30) _col.lerp(COL_ICE_MELT, clamp((ud.frozenT - 30) / 6, 0, 1));
+        iceMesh.setColorAt(nIce, _col); nIce++;
+      } else {
+        const r = 0.82 + 0.22 * Math.sin(t * 1.8 + ud.seed * 20);
+        _q.identity(); _s.set(r, r * 0.82, r);
+        _m.compose(p, _q, _s); mistMesh.setMatrixAt(nMist, _m); nMist++;
+        if (Math.random() < 0.11) {
+          _ev.set((Math.random() - 0.5) * 0.6 + v.x * 0.3, 0.2, (Math.random() - 0.5) * 0.6 + v.z * 0.3);
+          dust.emit({ pos: p, vel: _ev, color: 0xeef6ff, size: 2.7, life: 1.4, drag: 1.2, gravity: 0.05, alpha: 0.2, grow: 1.6 });
+        }
+      }
+    } else if (ud.el === EARTH) {
+      if (ud.st === 1) {
+        const r = PR * (1.28 + 0.3 * ud.seed);
+        _q.copy(ud.rq);
+        if (sp > 2) { _a.set(0, 1, 0); ud.rq.premultiply(_q.setFromAxisAngle(_a, sp * 0.01)); _q.copy(ud.rq); }
+        _s.set(r, r * 0.9, r * 1.05);
+        _m.compose(p, _q, _s); rockMesh.setMatrixAt(nRock, _m);
+        _col.copy(ud.held ? COL_ROCK_HELD : COL_ROCK);
+        if (ud.magma > 0.05) {
+          _col.lerp(COL_MAGMA, ud.magma);
+          if (Math.random() < 0.18 * ud.magma) fx.emit({ pos: p, vel: V((Math.random() - 0.5), 1.4, (Math.random() - 0.5)), color: 0xff8428, size: 0.32, life: 0.35 });
+        }
+        rockMesh.setColorAt(nRock, _col); nRock++;
+      } else if (ud.st === 2) {
+        const r = PR;
+        if (!ud.frozen && sp > 4) {
+          _a.copy(v).multiplyScalar(1 / sp); _q.setFromUnitVectors(UP, _a);
+          _s.set(r * 0.7, r * 1.65, r * 0.7);
+        } else { _q.identity(); _s.set(r * 1.45, r * 1.3, r * 1.45); }
+        _m.compose(p, _q, _s); monoMesh.setMatrixAt(nMono, _m);
+        _col.copy(ud.frozen ? COL_MONO : COL_MONO_RUNE);
+        if (ud.magma > 0.05) _col.lerp(COL_MAGMA, ud.magma * 0.7);
+        monoMesh.setColorAt(nMono, _col); nMono++;
+      } else {
+        const r = 0.72 + 0.18 * Math.sin(t * 2.5 + ud.seed * 20);
+        _q.identity(); _s.set(r, r * 0.75, r);
+        _m.compose(p, _q, _s); sandMesh.setMatrixAt(nSand, _m); nSand++;
+        if (Math.random() < 0.14) dust.emit({ pos: p, vel: V(v.x * 0.35, 0.3, v.z * 0.35), color: COL_SAND, size: 1.9, life: 0.9, drag: 1.5, alpha: 0.25, grow: 1.5 });
+      }
+    } else {
+      const isPlasma = ud.st === 2;
+      const isEmber = ud.st === 0;
+      const r = PR * (isPlasma ? 1.15 : isEmber ? 1.65 : 1.45) * (0.85 + 0.3 * Math.sin(t * 16 + ud.seed * 25));
       if (sp > 2.5) {
         _a.copy(v).multiplyScalar(1 / sp); _q.setFromUnitVectors(UP, _a);
-        const st = 1 + Math.min(1.3, sp * 0.045);
+        const st = 1 + Math.min(isPlasma ? 2.4 : 1.35, sp * (isPlasma ? 0.08 : 0.045));
         _s.set(r / Math.sqrt(st), r * st, r / Math.sqrt(st));
-      } else if (b.grounded && !ud.held) { _q.identity(); _s.set(r * 1.45, r * 0.5, r * 1.45); }
-      else { _q.identity(); _s.set(r, r, r); }
-      _m.compose(p, _q, _s); liqMesh.setMatrixAt(nl, _m);
-      _col.copy(ud.held ? COL_HELD : COL_DEEP).lerp(COL_FOAM, clamp((sp - 5) / 22, 0, 0.85));
-      liqMesh.setColorAt(nl, _col); nl++;
-      if (b.grounded && sp > 9 && ud.thrown > 0) { waveN++; if (Math.random() < 0.35) splash(p, 1, 3, 0xe8f7ff, 0.5); }
-    } else if (ud.st === ICE) {
-      const r = WR;
-      if (!ud.frozen && sp > 4) {
-        _a.copy(v).multiplyScalar(1 / sp); _q.setFromUnitVectors(UP, _a);
-        _s.set(r * 0.6, r * 2.4, r * 0.6);
-      } else { _q.copy(ud.rq); _s.set(r * 1.4, r * 1.55, r * 1.4); }
-      _m.compose(p, _q, _s); iceMesh.setMatrixAt(ni, _m);
-      _col.copy(ud.frozen ? COL_ICE : COL_ICE_FLY);
-      if (ud.frozen && ud.frozenT > 30) _col.lerp(COL_ICE_MELT, clamp((ud.frozenT - 30) / 6, 0, 1));
-      iceMesh.setColorAt(ni, _col); ni++;
-    } else {
-      const r = 0.75 + 0.2 * Math.sin(t * 1.7 + ud.seed * 20);
-      _q.identity(); _s.set(r, r * 0.8, r);
-      _m.compose(p, _q, _s); mistMesh.setMatrixAt(nm, _m); nm++;
-      if (Math.random() < 0.12) {
-        _ev.set((Math.random() - 0.5) * 0.6 + v.x * 0.3, (Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 0.6 + v.z * 0.3);
-        dust.emit({ pos: p, vel: _ev, color: 0xeef5ff, size: 2.6, life: 1.4, drag: 1.2, gravity: 0.05, alpha: 0.2, grow: 1.6 });
+      } else { _q.identity(); _s.set(r, r * 1.15, r); }
+      _m.compose(p, _q, _s); fireMesh.setMatrixAt(nFire, _m);
+      if (isPlasma) _col.copy(COL_PLASMA).lerp(COL_PLASMA_CORE, clamp(sp / 28, 0.2, 0.95));
+      else _col.copy(COL_FLAME).lerp(COL_FLAME_HOT, clamp(sp / 22 + (isEmber ? 0 : 0.2), 0, 0.9));
+      fireMesh.setColorAt(nFire, _col); nFire++;
+      if (Math.random() < (isPlasma ? 0.45 : 0.3)) {
+        fx.emit({
+          pos: p,
+          vel: V((Math.random() - 0.5) * 1.2, 1.4 + Math.random(), (Math.random() - 0.5) * 1.2),
+          color: isPlasma ? 0x9ae8ff : (Math.random() < 0.5 ? 0xff7020 : 0xffd65a),
+          size: isPlasma ? 0.55 : 0.72,
+          life: 0.3, drag: 1.6, grow: 0.3,
+        });
       }
     }
   }
-  liqMesh.count = nl; iceMesh.count = ni; mistMesh.count = nm;
-  liqMesh.instanceMatrix.needsUpdate = true; iceMesh.instanceMatrix.needsUpdate = true; mistMesh.instanceMatrix.needsUpdate = true;
-  if (liqMesh.instanceColor) liqMesh.instanceColor.needsUpdate = true;
-  if (iceMesh.instanceColor) iceMesh.instanceColor.needsUpdate = true;
-  if (waveN >= 10) tech('WAVE', '#5fd8ff');
+
+  const meshes = [
+    [liqMesh, nLiq], [iceMesh, nIce], [mistMesh, nMist],
+    [rockMesh, nRock], [monoMesh, nMono], [sandMesh, nSand], [fireMesh, nFire],
+  ];
+  for (const [m, cnt] of meshes) {
+    m.count = cnt;
+    m.instanceMatrix.needsUpdate = true;
+    if (m.instanceColor) m.instanceColor.needsUpdate = true;
+  }
+  if (waveN >= 10) tech('TIDAL WAVE', '#5fd8ff');
 }
 
 const _retCol = new THREE.Color();
-function renderFocus(t) {
-  // colour: action > state
+function renderFocusAndRibbons(t) {
   const pulling = pullF > 0.03, pushing = pushF > 0.03;
+  const M = ELEM_META[activeElem];
   if (strained) _retCol.setHex(0xff4d4d);
-  else if (pushing) _retCol.setHex(0xffc65a);
-  else if (pulling) _retCol.setHex(0x5fd8ff);
-  else _retCol.setHex(STATE_HEX[domState]);
-  retCoreMat.color.copy(_retCol); retRingMat.color.copy(_retCol);
+  else if (pushing) _retCol.setHex(0xffd26a);
+  else if (pulling) _retCol.setHex(M.trim);
+  else _retCol.setHex(M.phaseHex[domState]);
+
+  retCoreMat.color.copy(_retCol); retRingMat.color.copy(_retCol); retGlowMat.color.copy(_retCol);
   reticle.position.copy(focus);
   if (strained) reticle.position.x += (Math.random() - 0.5) * 0.12, reticle.position.z += (Math.random() - 0.5) * 0.12;
   retPivot.quaternion.copy(G.camera.quaternion);
-  retRing.rotation.z = t * 2.2; retRing2.rotation.z = -t * 3.1;
+  retRing.rotation.z = t * (2.2 + vortexCharge * 6);
+  retRing2.rotation.z = -t * (3.1 + vortexCharge * 5);
+  retRing3.rotation.z = -t * (3.1 + vortexCharge * 5);
+  retCore.rotation.y = t * 3; retCore.rotation.x = t * 2;
   let pulse = 1;
-  if (pulling) pulse = 1 - 0.25 * pullF * (0.5 + 0.5 * Math.sin(t * 16));
-  if (pushing) pulse = 1 + 0.45 * pushF * (0.5 + 0.5 * Math.sin(t * 20));
-  retPivot.scale.setScalar(pulse * (rooted ? 1.2 : 1));
-  retGlow.scale.setScalar(1 + (pullF + pushF) * 0.6);
-  // stem + shadow
+  if (pulling) pulse = 1 - 0.24 * pullF * (0.5 + 0.5 * Math.sin(t * 16));
+  if (pushing) pulse = 1 + 0.44 * pushF * (0.5 + 0.5 * Math.sin(t * 20));
+  retPivot.scale.setScalar(pulse * (rooted ? 1.24 : 1));
+  retGlow.scale.setScalar(1 + (pullF + pushF) * 0.65);
+
   const ground = engine.surfaceHeight(focus.x, focus.z, focus.y);
   const h = Math.max(0.01, focus.y - ground);
   stem.position.set(focus.x, ground, focus.z); stem.scale.set(1, h, 1);
   stemMat.color.copy(_retCol);
   shadowDisc.position.set(focus.x, ground + 0.025, focus.z);
-  shadowDisc.scale.setScalar(0.8 + h * 0.12);
-  shadowRing.position.set(focus.x, ground + 0.03, focus.z);
-  shadowRing.scale.setScalar(0.8 + h * 0.12);
+  shadowDisc.scale.setScalar(0.8 + h * 0.11);
+  shadowRing.position.set(focus.x, ground + 0.032, focus.z);
+  shadowRing.scale.setScalar(0.8 + h * 0.11);
   shadowRingMat.color.copy(_retCol);
-  // influence radius
+
   infRing.position.copy(focus); infRing.scale.setScalar(IR);
   infRingMat.color.copy(_retCol);
-  infRingMat.opacity = 0.25 + 0.35 * Math.max(pullF, pushF);
-  infGround.position.set(focus.x, ground + 0.035, focus.z); infGround.scale.setScalar(IR);
+  infRingMat.opacity = 0.24 + 0.38 * Math.max(pullF, pushF);
+  infGround.position.set(focus.x, ground + 0.036, focus.z); infGround.scale.setScalar(IR);
   infGroundMat.color.copy(_retCol);
-  // tether from hands
-  player.hand('L', _a); player.hand('R', _b); _a.add(_b).multiplyScalar(0.5);
-  setLine(tether, _a, focus);
-  tether.material.color.copy(_retCol);
-  tether.material.opacity = 0.15 + 0.5 * Math.max(pullF, pushF);
-  strainLine.visible = strained;
-  if (strained) setLine(strainLine, focus, rawFocus);
-}
 
-function renderSources(t) {
-  for (const s of sources) {
-    const f = s.amount / s.cap;
-    if (s.kind === 'puddle') { s.water.material.opacity = 0.1 + 0.75 * f; s.water.scale.setScalar(0.35 + 0.65 * f); }
-    else s.water.position.y = s.lo + (s.hi - s.lo) * f;
+  // Dynamic curved Chi-Stream Ribbons from BOTH hands to Focus
+  const tetherOp = 0.12 + 0.62 * Math.max(pullF, pushF);
+  player.hand('L', _a);
+  player.hand('R', _b);
+  const camP = G.camera.position;
+  _c.lerpVectors(_a, focus, 0.5).addScaledVector(_perp, -0.75 - Math.sin(t * 5) * 0.2); _c.y += 0.35;
+  tetherL.setCurve(_a, _c, focus, camP, t, tetherOp, 0.11 + 0.1 * Math.max(pullF, pushF));
+  _c.lerpVectors(_b, focus, 0.5).addScaledVector(_perp, 0.75 + Math.cos(t * 5) * 0.2); _c.y += 0.35;
+  tetherR.setCurve(_b, _c, focus, camP, t + 1.4, tetherOp, 0.11 + 0.1 * Math.max(pullF, pushF));
+
+  if (heldN >= 3) {
+    heldCentroid.multiplyScalar(1 / heldN);
+    const whipOp = clamp(0.18 + focusVel.length() * 0.045, 0, 0.78);
+    whipRibbon.pushHead(heldCentroid, camP, t, whipOp, 0.36 + Math.min(0.45, heldN * 0.008));
+  } else {
+    whipRibbon.pushHead(focus, camP, t, 0, 0.2);
+  }
+
+  bendLight.position.copy(heldN >= 3 ? heldCentroid : focus);
+  bendLight.color.setHex(activeElem === FIRE ? (domState === 2 ? 0x70d8ff : 0xff7a28) : M.trim);
+  bendLight.intensity = (pulling || pushing || heldN > 2) ? (activeElem === FIRE ? 16 : 6) * Math.max(0.3, Math.max(pullF, pushF)) : 0;
+
+  strainLine.visible = strained;
+  if (strained) {
+    const arr = strainLine.geometry.attributes.position.array;
+    arr[0] = focus.x; arr[1] = focus.y; arr[2] = focus.z;
+    arr[3] = rawFocus.x; arr[4] = rawFocus.y; arr[5] = rawFocus.z;
+    strainLine.geometry.attributes.position.needsUpdate = true;
   }
 }
 
 function updateHud() {
-  // dominant state among water under your influence
+  const M = ELEM_META[activeElem];
   const tot = stateCounts[0] + stateCounts[1] + stateCounts[2];
   if (tot > 0) {
-    let best = LIQUID;
+    let best = 1;
     for (let i = 0; i < 3; i++) if (stateCounts[i] > stateCounts[best]) best = i;
     domState = best; domFrac = stateCounts[best] / tot;
   } else domFrac = 0;
-  mWater.set(heldN / 120); mWater.label(`Water held · ${heldN}`);
+
+  mMass.set(heldN / 100); mMass.label(`${M.label} held · ${heldN}`); mMass.color(M.phaseCss[1]);
   mPull.set(pullF); mPull.label(`Pull ${Math.round(pullF * 100)}%${rooted ? ' ×2' : ''}`);
   mPush.set(pushF); mPush.label(`Push ${Math.round(pushF * 100)}%${rooted ? ' ×2' : ''}`);
-  mState.set(tot > 0 ? domFrac : 0); mState.color(STATE_CSS[domState]);
-  mState.label(tot > 0 ? `State · ${STATE_NAMES[domState]} (${tot})` : 'State · nothing in reach');
+  mState.set(tot > 0 ? domFrac : 0); mState.color(M.phaseCss[domState]);
+  mState.label(tot > 0 ? `${M.phases[domState]} (${tot})` : 'Phase · pull matter');
   mHp.set(hp / 100); mHp.label(`HP ${Math.round(hp)}`);
-  for (let i = 0; i < 3; i++) pillEls[i].classList.toggle('on', tot > 0 && domState === i);
+  for (let i = 0; i < 3; i++) pillEls[i].classList.toggle('on', tot > 0 ? domState === i : i === 1);
+
+  if (enemySys.trial.active) {
+    trialBanner.classList.add('show');
+    const rem = enemySys.enemies.filter(e => !e.permanent && e.alive).length;
+    trialBanner.textContent = `SPIRIT TRIAL · WAVE ${enemySys.trial.wave} · FOES ${rem} · SCORE ${enemySys.trial.score}`;
+  } else {
+    trialBanner.classList.remove('show');
+  }
+
   const reach = focus.distanceTo(_chest);
   hud.setStatus(
-    `Water ${waters.length}/${MAX_WATER} · frozen ${frozenN} · mist ${mistN}<br>` +
-    `Focus height ${focus.y.toFixed(1)} m · reach ${reach.toFixed(1)}/${REACH}` +
-    `${strained ? ' <b style="color:#ff6a6a">STRAIN</b>' : ''}${rooted ? ' · <b style="color:#ffd27a">ROOTED</b>' : ''}${spouting ? ' · <b style="color:#7fd8ff">SPOUT</b>' : ''}<br>` +
-    `Damage dealt ${Math.round(dummies.totalDamage)}${spirit.dead > 0 ? '' : spirit.blind ? ' · spirit <b>blinded</b>' : ''}`);
+    `Matter ${particles.length}/${MAX_PARTICLES} · solid ${frozenN} · view <b>${camPreset === 'cinematic' ? '3/4' : 'Iso'}</b><br>` +
+    `Focus h ${focus.y.toFixed(1)} m · reach ${reach.toFixed(1)}/${REACH}` +
+    `${strained ? ' <b style="color:#ff6a6a">STRAIN</b>' : ''}${rooted ? ' · <b style="color:#ffd27a">ROOTED</b>' : ''}${vortexCharge > 0.5 ? ' · <b style="color:#9fe6ff">VORTEX</b>' : ''}<br>` +
+    `Damage ${Math.round(dummies.totalDamage)} · Strike the northern Gong for Spirit Trial`
+  );
 }
 
 G.start();
+
+window.__P2 = {
+  setElement, toggleCameraPreset, changeState,
+  ringGong: () => { if (arena.gong.ring(1.5)) enemySys.trial.startOrNext(); },
+  getState: () => ({
+    elem: activeElem, camPreset, particles: particles.length, heldN, frozenN,
+    trialWave: enemySys.trial.wave, enemies: enemySys.enemies.length,
+    dmg: dummies.totalDamage, device: I.activeDevice,
+  }),
+};
