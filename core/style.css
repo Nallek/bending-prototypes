@@ -1,0 +1,50 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; color: #fff; user-select: none; }
+#game { display: block; outline: none; }
+
+#hud { position: fixed; inset: 0; pointer-events: none; }
+#hud a, #hud .overlay { pointer-events: auto; }
+
+.hub-link { position: absolute; top: 12px; right: 14px; color: #fff; text-decoration: none; font-size: 13px; background: rgba(0,0,0,.45); padding: 6px 10px; border-radius: 6px; }
+.hub-link:hover { background: rgba(0,0,0,.7); }
+.device-badge { position: absolute; top: 46px; right: 14px; font-size: 12px; background: rgba(0,0,0,.35); padding: 4px 8px; border-radius: 6px; opacity: .85; }
+
+.legend { position: absolute; top: 12px; left: 12px; width: 340px; background: rgba(12,14,20,.62); backdrop-filter: blur(4px); border: 1px solid rgba(255,255,255,.12); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; line-height: 1.35; }
+.legend-title { font-weight: 700; font-size: 14px; margin-bottom: 6px; letter-spacing: .3px; }
+.legend .row { display: flex; gap: 8px; padding: 2px 0; }
+.legend .keys { flex: 0 0 118px; text-align: right; white-space: nowrap; }
+.legend .desc { flex: 1; opacity: .9; }
+.legend-foot { margin-top: 6px; font-size: 11px; opacity: .55; }
+.legend.collapsed .legend-body, .legend.collapsed .legend-foot { display: none; }
+kbd { display: inline-block; min-width: 18px; padding: 1px 5px; border-radius: 4px; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.25); border-bottom-width: 2px; font-family: inherit; font-size: 11px; text-align: center; }
+
+.meters { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; gap: 14px; }
+.meter { width: 170px; }
+.meter-label { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; opacity: .85; margin-bottom: 3px; text-shadow: 0 1px 2px #000; }
+.meter-track { height: 9px; background: rgba(0,0,0,.45); border-radius: 5px; overflow: hidden; border: 1px solid rgba(255,255,255,.15); }
+.meter-fill { height: 100%; width: 0%; transition: width .06s linear; }
+
+.status { position: absolute; right: 14px; bottom: 18px; text-align: right; font-size: 13px; text-shadow: 0 1px 3px #000; line-height: 1.5; max-width: 420px; }
+.toasts { position: absolute; top: 22%; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.toast { font-size: 26px; font-weight: 800; letter-spacing: 1px; text-shadow: 0 2px 8px rgba(0,0,0,.8); animation: pop .25s ease-out; transition: opacity .5s; }
+.toast.out { opacity: 0; }
+@keyframes pop { from { transform: scale(1.5); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+.crosshair { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 2px solid rgba(255,255,255,.75); border-radius: 50%; box-shadow: 0 0 4px rgba(0,0,0,.6); }
+.crosshair::after { content: ''; position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px; background: #fff; border-radius: 50%; }
+
+.overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(8,10,16,.62); backdrop-filter: blur(3px); cursor: pointer; transition: opacity .2s; }
+.overlay.hidden, #hud .overlay.hidden { opacity: 0; pointer-events: none; }
+.card { max-width: 640px; padding: 28px 34px; background: rgba(20,22,30,.92); border: 1px solid rgba(255,255,255,.15); border-radius: 16px; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.card-kicker { font-size: 11px; letter-spacing: 3px; text-transform: uppercase; opacity: .6; }
+.card h1 { margin: 6px 0 4px; font-size: 30px; }
+.tagline { font-size: 15px; opacity: .8; margin-bottom: 14px; }
+.concept { font-size: 14px; line-height: 1.55; opacity: .92; }
+.concept ul { padding-left: 20px; margin: 8px 0; }
+.start-hint { margin-top: 18px; padding: 10px; text-align: center; background: rgba(255,255,255,.08); border-radius: 8px; font-size: 14px; }
+.sub-hint { margin-top: 6px; text-align: center; font-size: 12px; opacity: .55; }
+
+#float-layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+.floater { position: absolute; left: 0; top: 0; font-weight: 800; text-shadow: 0 2px 4px rgba(0,0,0,.9); white-space: nowrap; }
+
+@media (max-width: 800px) { .legend { width: 260px; font-size: 11px; } .legend .keys { flex-basis: 90px; } }

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>P3 — Universal Physics Verbs</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../core/style.css">
+<script type="importmap">{ "imports": { "three": "../vendor/three.module.js" } }</script>
+<style>
+  #p3 { position: fixed; inset: 0; pointer-events: none; font-family: 'Segoe UI', system-ui, sans-serif; }
+  #p3 .bar { position: absolute; left: 50%; bottom: 62px; transform: translateX(-50%); display: flex; gap: 18px; align-items: center; }
+  #p3 .grp { display: flex; gap: 4px; background: rgba(10,12,18,.5); border: 1px solid rgba(255,255,255,.12); border-radius: 8px; padding: 4px; }
+  #p3 .chip { font-size: 11px; font-weight: 700; letter-spacing: 1px; padding: 4px 8px; border-radius: 5px; opacity: .45; white-space: nowrap; }
+  #p3 .chip.on { opacity: 1; background: rgba(255,255,255,.16); box-shadow: inset 0 -2px 0 currentColor; }
+  #p3 .chip small { opacity: .6; font-weight: 400; margin-right: 3px; }
+  #p3 .pips { font-size: 11px; letter-spacing: 1px; opacity: .9; text-shadow: 0 1px 2px #000; }
+  #p3 .pip { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-left: 4px; border: 1px solid #fff; vertical-align: -1px; }
+  #p3 .pip.full { background: #9fe3ff; border-color: #9fe3ff; }
+  #p3 .aimhint { position: absolute; left: 50%; top: calc(50% + 22px); transform: translateX(-50%); font-size: 12px; font-weight: 800; letter-spacing: 2px; text-shadow: 0 1px 3px #000; white-space: nowrap; }
+  #p3 .wheel { position: absolute; left: 50%; top: 50%; width: 220px; height: 220px; margin: -110px 0 0 -110px; border-radius: 50%; border: 2px solid rgba(255,255,255,.25); background: rgba(10,12,18,.35); display: none; }
+  #p3 .wheel.show { display: block; }
+  #p3 .wheel div { position: absolute; font-size: 12px; font-weight: 800; letter-spacing: 1px; transform: translate(-50%,-50%); opacity: .6; }
+  #p3 .wheel div.on { opacity: 1; color: #ffd36a; }
+  #p3 .speedo { position: absolute; left: 50%; bottom: 100px; transform: translateX(-50%); font-size: 13px; font-weight: 700; text-shadow: 0 1px 3px #000; opacity: .85; }
+  .crosshair.launch { border-color: #ffb347 !important; transform: scale(1.25); }
+  .crosshair.redir { border-color: #7fe8ff !important; }
+  .card { max-width: 700px !important; }
+  .concept .tech { margin-top: 8px; font-size: 13px; padding: 8px 10px; background: rgba(255,200,90,.08); border-left: 3px solid #ffb347; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div id="p3">
+  <div class="speedo"></div>
+  <div class="bar">
+    <div class="grp elems"></div>
+    <div class="grp forms"></div>
+    <div class="pips"></div>
+  </div>
+  <div class="aimhint"></div>
+  <div class="wheel">
+    <div style="left:50%;top:14%">WALL</div>
+    <div style="left:84%;top:50%">BLADE</div>
+    <div style="left:50%;top:86%">WAVE</div>
+    <div style="left:16%;top:50%">SPHERE</div>
+  </div>
+</div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
